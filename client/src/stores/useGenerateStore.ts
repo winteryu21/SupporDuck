@@ -35,7 +35,7 @@ export const useGenerateStore = create<GenerateState>((set, get) => ({
         prompt: prompt.trim(),
         workspaceId,
       })
-      set({ generatedImages: result.images, isGenerating: false })
+      set({ generatedImages: result.images ?? [], isGenerating: false })
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Generation failed'
       set({ error: msg, isGenerating: false })

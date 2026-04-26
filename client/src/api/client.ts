@@ -31,17 +31,33 @@ export type ErrorResponse = {
 
 /**
  * Call the image generation API.
+ * Handles network failures and non-JSON error responses gracefully.
  */
 export async function apiGenerate(req: GenerateRequest): Promise<GenerateResponse> {
-  const res = await fetch('/api/generate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(req),
-  })
+  let res: Response
+
+  try {
+    res = await fetch('/api/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    })
+  } catch {
+    throw new Error('Cannot connect to the server. Make sure to run: npm run dev')
+  }
 
   if (!res.ok) {
-    const err: ErrorResponse = await res.json()
-    throw new Error(err.error || `Generation failed (${res.status})`)
+    // The response might be HTML (e.g., Vite proxy error) instead of JSON
+    const contentType = res.headers.get('content-type') ?? ''
+    if (contentType.includes('application/json')) {
+      const err: ErrorResponse = await res.json()
+      throw new Error(err.error || `Generation failed (${res.status})`)
+    }
+    throw new Error(
+      res.status === 502 || res.status === 504
+        ? 'Backend server is not running. Start it with: npm run dev'
+        : `Server error (${res.status}). Check the server console.`,
+    )
   }
 
   return res.json()
