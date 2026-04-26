@@ -39,7 +39,7 @@ export function ImageCanvas() {
   }
 
   // Show generated image(s)
-  if (generatedImages && generatedImages.length > 0) {
+  if (generatedImages.length > 0) {
     const latest = generatedImages[0]
     return (
       <div className={styles.canvas}>
