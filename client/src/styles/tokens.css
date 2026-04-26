@@ -1,0 +1,128 @@
+/* ── Design Tokens ─────────────────────────────────────── */
+
+:root {
+  /* ── Typography ── */
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
+
+  --text-xs: 0.75rem;     /* 12px */
+  --text-sm: 0.8125rem;   /* 13px */
+  --text-base: 0.875rem;  /* 14px */
+  --text-md: 1rem;        /* 16px */
+  --text-lg: 1.125rem;    /* 18px */
+  --text-xl: 1.5rem;      /* 24px */
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+
+  /* ── Spacing ── */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* ── Radius ── */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-full: 9999px;
+
+  /* ── Sidebar ── */
+  --sidebar-min: 280px;
+  --sidebar-max: 480px;
+  --sidebar-default: 360px;
+
+  /* ── Transitions ── */
+  --duration-fast: 120ms;
+  --duration-normal: 200ms;
+  --duration-slow: 350ms;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* ── Z-index ── */
+  --z-sidebar: 10;
+  --z-resize-handle: 15;
+  --z-overlay: 50;
+  --z-toast: 100;
+}
+
+/* ── Dark Theme (default) ── */
+:root,
+[data-theme='dark'] {
+  --bg-primary: hsl(225, 15%, 8%);
+  --bg-secondary: hsl(225, 14%, 11%);
+  --bg-sidebar: hsl(225, 14%, 10%);
+  --bg-hover: hsl(225, 12%, 15%);
+  --bg-active: hsl(225, 12%, 18%);
+
+  --surface-1: hsl(225, 12%, 13%);
+  --surface-2: hsl(225, 12%, 16%);
+  --surface-3: hsl(225, 10%, 20%);
+
+  --border-subtle: hsl(225, 10%, 18%);
+  --border-default: hsl(225, 10%, 22%);
+  --border-strong: hsl(225, 10%, 30%);
+
+  --text-primary: hsl(220, 20%, 95%);
+  --text-secondary: hsl(220, 10%, 65%);
+  --text-tertiary: hsl(220, 8%, 45%);
+  --text-inverse: hsl(225, 15%, 8%);
+
+  --accent-start: hsl(252, 80%, 60%);
+  --accent-end: hsl(220, 90%, 56%);
+  --accent-solid: hsl(240, 70%, 62%);
+  --accent-hover: hsl(240, 70%, 55%);
+  --accent-text: hsl(240, 100%, 96%);
+
+  --success: hsl(152, 60%, 48%);
+  --warning: hsl(40, 90%, 56%);
+  --error: hsl(0, 72%, 56%);
+
+  --canvas-bg: hsl(225, 12%, 6%);
+  --canvas-checker-1: hsl(225, 10%, 8%);
+  --canvas-checker-2: hsl(225, 10%, 10%);
+}
+
+/* ── Light Theme ── */
+[data-theme='light'] {
+  --bg-primary: hsl(220, 20%, 98%);
+  --bg-secondary: hsl(220, 15%, 95%);
+  --bg-sidebar: hsl(220, 15%, 96%);
+  --bg-hover: hsl(220, 12%, 92%);
+  --bg-active: hsl(220, 12%, 88%);
+
+  --surface-1: hsl(220, 15%, 94%);
+  --surface-2: hsl(220, 12%, 90%);
+  --surface-3: hsl(220, 10%, 86%);
+
+  --border-subtle: hsl(220, 10%, 90%);
+  --border-default: hsl(220, 10%, 84%);
+  --border-strong: hsl(220, 10%, 74%);
+
+  --text-primary: hsl(225, 20%, 12%);
+  --text-secondary: hsl(225, 10%, 40%);
+  --text-tertiary: hsl(225, 8%, 60%);
+  --text-inverse: hsl(220, 20%, 98%);
+
+  --accent-start: hsl(252, 80%, 58%);
+  --accent-end: hsl(220, 90%, 52%);
+  --accent-solid: hsl(240, 65%, 56%);
+  --accent-hover: hsl(240, 65%, 48%);
+  --accent-text: hsl(0, 0%, 100%);
+
+  --success: hsl(152, 55%, 42%);
+  --warning: hsl(40, 85%, 48%);
+  --error: hsl(0, 68%, 50%);
+
+  --canvas-bg: hsl(220, 10%, 92%);
+  --canvas-checker-1: hsl(220, 8%, 90%);
+  --canvas-checker-2: hsl(220, 8%, 88%);
+}

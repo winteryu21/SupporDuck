@@ -1,0 +1,62 @@
+import { CollapsibleSection } from './CollapsibleSection.tsx'
+import styles from './Sidebar.module.css'
+
+/**
+ * Left sidebar containing all controls.
+ * Sections: Logo, Prompt, Reference Images, Parameters, History, Utilities.
+ */
+export function Sidebar() {
+  return (
+    <div className={styles.container}>
+      {/* ── Fixed header ── */}
+      <div className={styles.header}>
+        <span className={styles.logo}>🦆</span>
+        <h1 className={styles.title}>SupporDuck</h1>
+      </div>
+
+      {/* ── Scrollable sections ── */}
+      <div className={styles.sections}>
+        <CollapsibleSection title="Prompt" defaultOpen>
+          <div className={styles.promptArea}>
+            <textarea
+              className={styles.textarea}
+              placeholder="Describe the image you want to generate..."
+              rows={4}
+            />
+            <button className={styles.generateBtn} type="button">
+              Generate
+            </button>
+          </div>
+        </CollapsibleSection>
+
+        <CollapsibleSection title="Reference Images" defaultOpen>
+          <div className={styles.dropzone}>
+            <span className={styles.dropzoneIcon}>📎</span>
+            <p className={styles.dropzoneText}>
+              Drag & drop or click to upload
+            </p>
+          </div>
+        </CollapsibleSection>
+
+        <CollapsibleSection title="Parameters">
+          <div className={styles.paramPlaceholder}>
+            <p className={styles.paramLabel}>Parameters will be configured here</p>
+          </div>
+        </CollapsibleSection>
+
+        <CollapsibleSection title="History">
+          <div className={styles.paramPlaceholder}>
+            <p className={styles.paramLabel}>Generation history will appear here</p>
+          </div>
+        </CollapsibleSection>
+      </div>
+
+      {/* ── Fixed footer ── */}
+      <div className={styles.footer}>
+        <button className={styles.themeToggle} type="button" aria-label="Toggle theme">
+          ☾
+        </button>
+      </div>
+    </div>
+  )
+}
