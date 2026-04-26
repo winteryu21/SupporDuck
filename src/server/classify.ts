@@ -60,9 +60,11 @@ export function classifyError(raw: string): ClassifiedError {
     return { code: 'MODERATION_REFUSED', status: 422, retryable: true, message: 'Content blocked by moderation. Retrying...' }
   }
 
-  // Safety refusal (output filter)
-  if (msg.includes('safety') || msg.includes('output filter') || msg.includes('refused')) {
-    return { code: 'SAFETY_REFUSAL', status: 422, retryable: true, message: 'Blocked by safety filter. Retrying...' }
+  // Safety refusal (output filter) — includes OpenAI's masked "server_error"
+  // which appears in SSE streams when content triggers safety systems
+  if (msg.includes('safety') || msg.includes('output filter') || msg.includes('refused')
+      || (msg.includes('server_error') && msg.includes('stream error'))) {
+    return { code: 'SAFETY_REFUSAL', status: 422, retryable: true, message: 'Likely blocked by safety filter. Retrying...' }
   }
 
   // Auth - token expired
@@ -90,8 +92,8 @@ export function classifyError(raw: string): ClassifiedError {
     return { code: 'BAD_REQUEST', status: 400, retryable: false, message: jsonMsg ?? 'Invalid request parameters.' }
   }
 
-  // Upstream server error (5xx or server_error from SSE stream)
-  if (/\b5\d{2}\b/.test(msg) && !msg.includes('port') || msg.includes('server_error')) {
+  // Upstream server error (5xx — genuine server failures)
+  if (/\b5\d{2}\b/.test(msg) && !msg.includes('port')) {
     return { code: 'UPSTREAM_5XX', status: 502, retryable: true, message: 'OpenAI server error. Retrying...' }
   }
 
