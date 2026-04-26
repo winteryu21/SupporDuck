@@ -107,3 +107,29 @@ export function getHistoryImageUrl(workspaceId: string | null, filename: string)
   if (workspaceId) params.set('workspaceId', workspaceId)
   return `/api/history/image?${params.toString()}`
 }
+
+/**
+ * Shutdown the backend server and clean up port-bound processes.
+ */
+export async function apiShutdownServer(): Promise<{ ok: boolean; results: string[] }> {
+  try {
+    const res = await fetch('/api/server/shutdown', { method: 'POST' })
+    if (!res.ok) throw new Error(`Shutdown failed (${res.status})`)
+    return await res.json()
+  } catch {
+    // Server may have already exited before we got the response
+    return { ok: true, results: ['Server stopped (connection closed)'] }
+  }
+}
+
+/**
+ * Check if the backend server is running.
+ */
+export async function apiHealthCheck(): Promise<boolean> {
+  try {
+    const res = await fetch('/api/server/health', { signal: AbortSignal.timeout(2000) })
+    return res.ok
+  } catch {
+    return false
+  }
+}

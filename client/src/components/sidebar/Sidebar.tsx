@@ -5,6 +5,7 @@ import { ParamPanel } from './ParamPanel.tsx'
 import { useRequestStore } from '../../stores/useRequestStore.ts'
 import { useParamStore } from '../../stores/useParamStore.ts'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
+import { apiShutdownServer } from '../../api/client.ts'
 import { useState } from 'react'
 import styles from './Sidebar.module.css'
 
@@ -101,6 +102,17 @@ export function Sidebar() {
       <div className={styles.footer}>
         <button className={styles.themeToggle} type="button" aria-label="Toggle theme">
           ☾
+        </button>
+        <button
+          className={styles.stopServerBtn}
+          type="button"
+          onClick={async () => {
+            if (!confirm('Stop the server and clean up all ports?')) return
+            await apiShutdownServer()
+          }}
+          title="Stop server & clean up ports"
+        >
+          ⏻ Stop Server
         </button>
       </div>
     </div>
