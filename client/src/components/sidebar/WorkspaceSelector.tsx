@@ -73,7 +73,12 @@ export function WorkspaceSelector() {
     }
   }
 
-  const deleteTargetName = workspaces.find((ws) => ws.id === deleteTarget)?.name
+  // Only allow deleting a non-scratchpad workspace
+  const canDelete = activeId !== null
+
+  const deleteTargetName = deleteTarget
+    ? workspaces.find((ws) => ws.id === deleteTarget)?.name
+    : activeWorkspace?.name
 
   return (
     <div className={styles.container} ref={dropdownRef}>
@@ -111,33 +116,21 @@ export function WorkspaceSelector() {
           {/* Workspace list */}
           {workspaces.length > 0 && <div className={styles.divider} />}
           {workspaces.map((ws) => (
-            <div key={ws.id} className={styles.optionRow}>
-              <button
-                className={`${styles.option} ${activeId === ws.id ? styles.optionActive : ''}`}
-                onClick={() => setActiveId(ws.id)}
-                type="button"
-                role="option"
-                aria-selected={activeId === ws.id}
-              >
-                <span className={styles.optionIcon}>📁</span>
-                <span className={styles.optionName}>{ws.name}</span>
-                <span className={styles.optionCount}>{ws.imageCount}</span>
-              </button>
-              <button
-                className={styles.deleteBtn}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  setDeleteTarget(ws.id)
-                }}
-                type="button"
-                aria-label={`Delete ${ws.name}`}
-              >
-                ✕
-              </button>
-            </div>
+            <button
+              key={ws.id}
+              className={`${styles.option} ${activeId === ws.id ? styles.optionActive : ''}`}
+              onClick={() => setActiveId(ws.id)}
+              type="button"
+              role="option"
+              aria-selected={activeId === ws.id}
+            >
+              <span className={styles.optionIcon}>📁</span>
+              <span className={styles.optionName}>{ws.name}</span>
+              <span className={styles.optionCount}>{ws.imageCount}</span>
+            </button>
           ))}
 
-          {/* Create new */}
+          {/* Actions: New + Delete */}
           <div className={styles.divider} />
           {isCreating ? (
             <div className={styles.createForm}>
@@ -161,12 +154,25 @@ export function WorkspaceSelector() {
             </div>
           ) : (
             <button
-              className={styles.createBtn}
+              className={styles.actionBtn}
               onClick={() => setIsCreating(true)}
               type="button"
             >
               <span className={styles.optionIcon}>+</span>
               <span className={styles.optionName}>New workspace</span>
+            </button>
+          )}
+          {canDelete && (
+            <button
+              className={`${styles.actionBtn} ${styles.actionBtnDanger}`}
+              onClick={() => {
+                setDeleteTarget(activeId)
+                closeDropdown()
+              }}
+              type="button"
+            >
+              <span className={styles.optionIcon}>🗑</span>
+              <span className={styles.optionName}>Delete "{activeWorkspace?.name}"</span>
             </button>
           )}
         </div>
@@ -181,7 +187,6 @@ export function WorkspaceSelector() {
           cancelLabel="Keep images"
           onConfirm={handleDeleteConfirm}
           onCancel={() => {
-            // Keep images but still delete workspace
             if (deleteTarget) deleteWorkspace(deleteTarget)
             setDeleteTarget(null)
           }}

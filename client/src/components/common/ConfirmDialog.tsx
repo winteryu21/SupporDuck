@@ -12,8 +12,10 @@ type ConfirmDialogProps = {
 }
 
 /**
- * Modal confirmation dialog with two action buttons.
- * Used for destructive actions like workspace deletion.
+ * Modal confirmation dialog with three action buttons:
+ * - Confirm (destructive action)
+ * - Cancel alternative (non-destructive option)
+ * - Dismiss (close without action)
  */
 export function ConfirmDialog({
   title,
@@ -46,6 +48,14 @@ export function ConfirmDialog({
         <h2 id="confirm-title" className={styles.title}>{title}</h2>
         <p className={styles.message}>{message}</p>
         <div className={styles.actions}>
+          <button
+            className={styles.dismissBtn}
+            onClick={onClose}
+            type="button"
+          >
+            Cancel
+          </button>
+          <div className={styles.actionsSpacer} />
           <button
             className={styles.cancelBtn}
             onClick={onCancel}

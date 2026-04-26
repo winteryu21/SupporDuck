@@ -14,7 +14,7 @@
   border: 1px solid var(--border-default);
   border-radius: var(--radius-lg);
   padding: var(--space-6);
-  max-width: 400px;
+  max-width: 420px;
   width: 90%;
   box-shadow: 0 16px 48px rgba(0, 0, 0, 0.4);
   animation: scaleIn var(--duration-normal) var(--ease-out);
@@ -36,10 +36,15 @@
 
 .actions {
   display: flex;
-  gap: var(--space-3);
-  justify-content: flex-end;
+  align-items: center;
+  gap: var(--space-2);
 }
 
+.actionsSpacer {
+  flex: 1;
+}
+
+.dismissBtn,
 .cancelBtn,
 .confirmBtn {
   padding: var(--space-2) var(--space-4);
@@ -48,6 +53,15 @@
   border-radius: var(--radius-md);
   transition: background-color var(--duration-fast) var(--ease-out),
               opacity var(--duration-fast) var(--ease-out);
+}
+
+.dismissBtn {
+  color: var(--text-tertiary);
+}
+
+.dismissBtn:hover {
+  color: var(--text-secondary);
+  background-color: var(--surface-2);
 }
 
 .cancelBtn {

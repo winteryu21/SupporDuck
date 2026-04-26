@@ -1,6 +1,6 @@
 .container {
   position: relative;
-  padding: 0 var(--space-4) var(--space-3);
+  padding: var(--space-3) var(--space-4);
 }
 
 /* ── Trigger button ── */
@@ -57,7 +57,7 @@
 /* ── Dropdown ── */
 .dropdown {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(100% + 2px);
   left: var(--space-4);
   right: var(--space-4);
   background-color: var(--surface-1);
@@ -83,11 +83,6 @@
 }
 
 /* ── Option ── */
-.optionRow {
-  display: flex;
-  align-items: center;
-}
-
 .option {
   display: flex;
   align-items: center;
@@ -129,25 +124,6 @@
   flex-shrink: 0;
 }
 
-.deleteBtn {
-  flex-shrink: 0;
-  padding: var(--space-1) var(--space-2);
-  font-size: var(--text-xs);
-  color: var(--text-tertiary);
-  border-radius: var(--radius-sm);
-  opacity: 0;
-  transition: opacity var(--duration-fast) var(--ease-out),
-              color var(--duration-fast) var(--ease-out);
-}
-
-.optionRow:hover .deleteBtn {
-  opacity: 1;
-}
-
-.deleteBtn:hover {
-  color: var(--error);
-}
-
 /* ── Divider ── */
 .divider {
   height: 1px;
@@ -155,8 +131,8 @@
   margin: var(--space-1) var(--space-2);
 }
 
-/* ── Create form ── */
-.createBtn {
+/* ── Action buttons (New / Delete) ── */
+.actionBtn {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -170,11 +146,16 @@
               color var(--duration-fast) var(--ease-out);
 }
 
-.createBtn:hover {
+.actionBtn:hover {
   background-color: var(--bg-hover);
   color: var(--text-primary);
 }
 
+.actionBtnDanger:hover {
+  color: var(--error);
+}
+
+/* ── Create form ── */
 .createForm {
   display: flex;
   align-items: center;
