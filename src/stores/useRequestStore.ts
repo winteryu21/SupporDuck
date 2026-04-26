@@ -1,8 +1,9 @@
 import { create } from 'zustand'
+import { persist } from 'zustand/middleware'
 import { apiGenerate, ApiError, type GeneratedImage, type GenerateRequest } from '../api/client.ts'
 
 /** Maximum number of concurrent generation requests. */
-const MAX_CONCURRENT = 3
+const MAX_CONCURRENT = 6
 
 /** Maximum auto-retry attempts for retryable errors. */
 const MAX_AUTO_RETRIES = 4
@@ -44,8 +45,11 @@ type RequestState = {
  * Manages the generation request queue.
  * Supports parallel execution up to MAX_CONCURRENT, with overflow queued.
  * Retryable errors are auto-retried up to MAX_AUTO_RETRIES times.
+ * Persisted to localStorage so request history survives page reloads.
  */
-export const useRequestStore = create<RequestState>((set, get) => {
+export const useRequestStore = create<RequestState>()(
+  persist(
+    (set, get) => {
   /** Start processing queued requests if capacity allows. */
   function processQueue() {
     const { requests } = get()
@@ -212,4 +216,31 @@ export const useRequestStore = create<RequestState>((set, get) => {
       }))
     },
   }
-})
+},
+    {
+      name: 'supporduck-requests',
+      partialize: (state) => ({
+        requests: state.requests,
+        selectedId: state.selectedId,
+        _seqCounter: state._seqCounter,
+      }),
+      onRehydrateStorage: () => (state) => {
+        if (!state) return
+        // Mark any in-progress or queued requests as failed on reload
+        // because the underlying HTTP connections are gone
+        const hadActive = state.requests.some(
+          (r) => r.status === 'generating' || r.status === 'queued',
+        )
+        if (hadActive) {
+          useRequestStore.setState({
+            requests: state.requests.map((r) =>
+              r.status === 'generating' || r.status === 'queued'
+                ? { ...r, status: 'failed' as const, error: 'Interrupted by page reload' }
+                : r,
+            ),
+          })
+        }
+      },
+    },
+  ),
+)
