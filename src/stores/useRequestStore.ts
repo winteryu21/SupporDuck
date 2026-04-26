@@ -43,7 +43,7 @@ type RequestState = {
 // Uses a simple setInterval instead of a while(true) loop.
 // This avoids all the async flow issues with loop exit/restart.
 
-let pollTimerId: ReturnType<typeof setInterval> | null = null
+let pollActive = false
 
 function getStore() { return useRequestStore.getState() }
 function setStore(fn: (s: RequestState) => Partial<RequestState>) {
@@ -60,24 +60,35 @@ function setStore(fn: (s: RequestState) => Partial<RequestState>) {
 const submittingIds = new Set<string>()
 
 /**
- * Start the polling interval if not already running.
- * The interval calls tick() every POLL_INTERVAL_MS.
- * tick() is the single entry point for all queue processing.
+ * Start the polling loop if not already running.
+ * Uses setTimeout chaining (NOT setInterval) to guarantee each tick
+ * finishes before the next one starts — no concurrent tick execution.
  */
 function ensurePolling() {
-  if (pollTimerId !== null) return
-  console.log('[poll] Starting interval')
-  // Run tick immediately, then every POLL_INTERVAL_MS
-  void tick()
-  pollTimerId = setInterval(() => void tick(), POLL_INTERVAL_MS)
+  if (pollActive) return
+  pollActive = true
+  console.log('[poll] Starting')
+  void scheduleNextTick(0) // first tick immediately
 }
 
-/** Stop the polling interval when there's nothing left to do. */
-function stopPolling() {
-  if (pollTimerId === null) return
-  console.log('[poll] Stopping interval')
-  clearInterval(pollTimerId)
-  pollTimerId = null
+/**
+ * Schedule the next tick after a delay.
+ * After tick() finishes, schedules another tick — unless there's no more work.
+ */
+async function scheduleNextTick(delayMs: number) {
+  await new Promise((r) => setTimeout(r, delayMs))
+  try {
+    await tick()
+  } catch (e) {
+    console.log('[poll] Tick crashed:', e)
+  }
+
+  if (hasPollableWork()) {
+    void scheduleNextTick(POLL_INTERVAL_MS)
+  } else {
+    console.log('[poll] Stopping — no more work')
+    pollActive = false
+  }
 }
 
 /** Check if there's any work that needs polling. */
@@ -88,60 +99,52 @@ function hasPollableWork(): boolean {
 }
 
 /**
- * Single tick of the polling engine. Called every POLL_INTERVAL_MS.
- * Responsibilities:
- * 1. Drain queued items into submit slots
- * 2. Fail stale submissions
- * 3. Poll server for active job statuses
- * 4. Stop polling if nothing left to do
+ * Single tick of the polling engine.
+ * Runs sequentially — never overlaps with another tick.
  */
 async function tick() {
+  drainQueue()
+  failStaleSubmissions()
+
+  const { requests } = getStore()
+  const withJob = requests.filter((r) => r.status === 'generating' && r.jobId)
+
+  if (withJob.length === 0) return
+
   try {
-    drainQueue()
-    failStaleSubmissions()
+    const res = await apiPollJobs(withJob.map((r) => r.jobId!))
+    for (const req of withJob) {
+      // Re-read from store to get the LATEST state for this request
+      // (a previous iteration in this loop may have changed it)
+      const fresh = getStore().requests.find((r) => r.id === req.id)
+      if (!fresh || fresh.status !== 'generating') continue
 
-    const { requests } = getStore()
-    const withJob = requests.filter((r) => r.status === 'generating' && r.jobId)
-
-    // Poll server for job statuses
-    if (withJob.length > 0) {
-      try {
-        const res = await apiPollJobs(withJob.map((r) => r.jobId!))
-        for (const req of withJob) {
-          const job = res.jobs[req.jobId!]
-          if (!job) {
-            console.log(`[poll] ${req.id.slice(-8)}: job not found → failed`)
-            setStore((s) => ({
-              requests: s.requests.map((r) =>
-                r.id === req.id ? { ...r, status: 'failed' as const, error: 'Job expired on server', jobId: null, submitStartedAt: null } : r),
-            }))
-            continue
-          }
-          if (job.status === 'completed') {
-            console.log(`[poll] ${req.id.slice(-8)}: completed (${job.images?.length ?? 0} images)`)
-            setStore((s) => ({
-              requests: s.requests.map((r) =>
-                r.id === req.id
-                  ? { ...r, status: 'completed' as const, images: job.images ?? [], requestedCount: job.requestedCount ?? 1 }
-                  : r),
-              selectedId: s.selectedId ?? req.id,
-            }))
-          } else if (job.status === 'failed') {
-            console.log(`[poll] ${req.id.slice(-8)}: failed (retryable=${job.retryable}, attempt=${req.retryCount})`)
-            handleJobFailure(req, job.error ?? 'Generation failed', job.retryable)
-          }
-        }
-      } catch (e) {
-        console.log('[poll] Poll error:', e)
+      const job = res.jobs[req.jobId!]
+      if (!job) {
+        console.log(`[poll] ${req.id.slice(-8)}: job not found → failed`)
+        setStore((s) => ({
+          requests: s.requests.map((r) =>
+            r.id === req.id ? { ...r, status: 'failed' as const, error: 'Job expired on server', jobId: null, submitStartedAt: null } : r),
+        }))
+        continue
+      }
+      if (job.status === 'completed') {
+        console.log(`[poll] ${req.id.slice(-8)}: ✓ completed (${job.images?.length ?? 0} images)`)
+        setStore((s) => ({
+          requests: s.requests.map((r) =>
+            r.id === req.id
+              ? { ...r, status: 'completed' as const, images: job.images ?? [], requestedCount: job.requestedCount ?? 1 }
+              : r),
+          selectedId: s.selectedId ?? req.id,
+        }))
+      } else if (job.status === 'failed') {
+        // Use fresh.retryCount (latest) not req.retryCount (snapshot)
+        console.log(`[poll] ${req.id.slice(-8)}: ✗ failed (retryable=${job.retryable}, attempt=${fresh.retryCount})`)
+        handleJobFailure(fresh, job.error ?? 'Generation failed', job.retryable)
       }
     }
-
-    // Stop if nothing left
-    if (!hasPollableWork()) {
-      stopPolling()
-    }
   } catch (e) {
-    console.log('[poll] Tick error:', e)
+    console.log('[poll] Poll error:', e)
   }
 }
 
