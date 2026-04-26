@@ -93,8 +93,12 @@ export function Sidebar() {
           </div>
         </CollapsibleSection>
 
-        <CollapsibleSection title="Requests" defaultOpen>
-          <RequestList />
+        <CollapsibleSection title="Queue" defaultOpen>
+          <RequestList filter="active" />
+        </CollapsibleSection>
+
+        <CollapsibleSection title="Completed" defaultOpen>
+          <RequestList filter="finished" />
         </CollapsibleSection>
 
         <CollapsibleSection title="Reference Images" defaultOpen>

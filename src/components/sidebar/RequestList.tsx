@@ -35,11 +35,15 @@ function getStatusInfo(item: RequestItem) {
   }
 }
 
+type RequestListProps = {
+  /** Which requests to show: 'active' (queued/generating) or 'finished' (completed/failed). */
+  filter: 'active' | 'finished'
+}
+
 /**
- * Displays the list of generation requests in the sidebar.
- * Newest requests appear at the top.
+ * Displays a filtered list of generation requests in the sidebar.
  */
-export function RequestList() {
+export function RequestList({ filter }: RequestListProps) {
   const {
     requests,
     selectedId,
@@ -49,17 +53,23 @@ export function RequestList() {
     dismissRequest,
   } = useRequestStore()
 
-  if (requests.length === 0) {
+  const filtered = filter === 'active'
+    ? requests.filter((r) => r.status === 'queued' || r.status === 'generating')
+    : requests.filter((r) => r.status === 'completed' || r.status === 'failed')
+
+  if (filtered.length === 0) {
     return (
       <div className={styles.empty}>
-        <p className={styles.emptyText}>No requests yet</p>
+        <p className={styles.emptyText}>
+          {filter === 'active' ? 'No active requests' : 'No completed requests'}
+        </p>
       </div>
     )
   }
 
   return (
     <div className={styles.list}>
-      {requests.map((req) => {
+      {filtered.map((req) => {
         const status = getStatusInfo(req)
         const isSelected = selectedId === req.id
         const isClickable = req.status === 'completed'
