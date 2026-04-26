@@ -1,46 +1,24 @@
-import { useGenerateStore } from '../../stores/useGenerateStore.ts'
+import { useRequestStore } from '../../stores/useRequestStore.ts'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
 import styles from './ImageCanvas.module.css'
 
 /**
  * Right-side canvas area for image preview.
- * Shows generated images or a workspace-aware placeholder.
+ * Shows the selected request's image or a workspace-aware placeholder.
  */
 export function ImageCanvas() {
-  const { generatedImages, isGenerating, error, clearError } = useGenerateStore()
+  const { requests, selectedId } = useRequestStore()
   const { activeId, workspaces } = useWorkspaceStore()
   const activeWorkspace = workspaces.find((ws) => ws.id === activeId)
 
-  // Show error toast
-  if (error) {
-    return (
-      <div className={styles.canvas}>
-        <div className={styles.errorContainer}>
-          <p className={styles.errorMessage}>⚠ {error}</p>
-          <button className={styles.errorDismiss} onClick={clearError} type="button">
-            Dismiss
-          </button>
-        </div>
-      </div>
-    )
-  }
+  // Find the selected request
+  const selected = selectedId
+    ? requests.find((r) => r.id === selectedId)
+    : null
 
-  // Show loading
-  if (isGenerating) {
-    return (
-      <div className={styles.canvas}>
-        <div className={styles.placeholder}>
-          <span className={styles.loadingIcon}>🦆</span>
-          <p className={styles.placeholderTitle}>Generating...</p>
-          <p className={styles.placeholderSubtitle}>This usually takes 10-30 seconds</p>
-        </div>
-      </div>
-    )
-  }
-
-  // Show generated image(s)
-  if (generatedImages.length > 0) {
-    const latest = generatedImages[0]
+  // Show selected request's image
+  if (selected?.status === 'completed' && selected.images.length > 0) {
+    const latest = selected.images[0]
     return (
       <div className={styles.canvas}>
         <img

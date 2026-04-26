@@ -1,0 +1,121 @@
+import { useRequestStore, type RequestItem } from '../../stores/useRequestStore.ts'
+import styles from './RequestList.module.css'
+
+/** Truncate prompt text for display. */
+function truncatePrompt(text: string, maxLen = 36): string {
+  return text.length > maxLen ? text.slice(0, maxLen) + '...' : text
+}
+
+/** Status badge label and class. */
+function getStatusInfo(item: RequestItem) {
+  switch (item.status) {
+    case 'queued':
+      return { label: 'Queued', className: styles.statusQueued }
+    case 'generating':
+      return { label: 'Generating...', className: styles.statusGenerating }
+    case 'completed':
+      return {
+        label: `Done (${item.images.length})`,
+        className: styles.statusCompleted,
+      }
+    case 'failed':
+      return {
+        label: item.retryCount > 0 ? `Failed (retry ${item.retryCount})` : 'Failed',
+        className: styles.statusFailed,
+      }
+  }
+}
+
+/**
+ * Displays the list of generation requests in the sidebar.
+ * Newest requests appear at the top.
+ */
+export function RequestList() {
+  const {
+    requests,
+    selectedId,
+    cancelRequest,
+    retryRequest,
+    selectRequest,
+    dismissRequest,
+  } = useRequestStore()
+
+  if (requests.length === 0) {
+    return (
+      <div className={styles.empty}>
+        <p className={styles.emptyText}>No requests yet</p>
+      </div>
+    )
+  }
+
+  return (
+    <div className={styles.list}>
+      {requests.map((req) => {
+        const status = getStatusInfo(req)
+        const isSelected = selectedId === req.id
+        const isClickable = req.status === 'completed'
+
+        return (
+          <div
+            key={req.id}
+            className={`${styles.item} ${isSelected ? styles.itemSelected : ''} ${isClickable ? styles.itemClickable : ''}`}
+            onClick={isClickable ? () => selectRequest(req.id) : undefined}
+            role={isClickable ? 'button' : undefined}
+            tabIndex={isClickable ? 0 : undefined}
+          >
+            {/* Sequence number */}
+            <span className={styles.seq}>#{req.seq}</span>
+
+            {/* Prompt & status */}
+            <div className={styles.content}>
+              <p className={styles.prompt}>{truncatePrompt(req.prompt)}</p>
+              <span className={`${styles.status} ${status.className}`}>
+                {req.status === 'generating' && (
+                  <span className={styles.spinner} />
+                )}
+                {status.label}
+              </span>
+            </div>
+
+            {/* Actions */}
+            <div className={styles.actions}>
+              {req.status === 'queued' && (
+                <button
+                  className={styles.actionBtn}
+                  onClick={(e) => { e.stopPropagation(); cancelRequest(req.id) }}
+                  type="button"
+                  aria-label="Cancel"
+                  title="Cancel"
+                >
+                  ✕
+                </button>
+              )}
+              {req.status === 'failed' && (
+                <button
+                  className={`${styles.actionBtn} ${styles.retryBtn}`}
+                  onClick={(e) => { e.stopPropagation(); retryRequest(req.id) }}
+                  type="button"
+                  aria-label="Retry"
+                  title="Retry"
+                >
+                  ↻
+                </button>
+              )}
+              {(req.status === 'completed' || req.status === 'failed') && (
+                <button
+                  className={styles.actionBtn}
+                  onClick={(e) => { e.stopPropagation(); dismissRequest(req.id) }}
+                  type="button"
+                  aria-label="Dismiss"
+                  title="Dismiss"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+          </div>
+        )
+      })}
+    </div>
+  )
+}

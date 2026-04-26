@@ -1,23 +1,27 @@
 import { CollapsibleSection } from './CollapsibleSection.tsx'
 import { WorkspaceSelector } from './WorkspaceSelector.tsx'
-import { useGenerateStore } from '../../stores/useGenerateStore.ts'
+import { RequestList } from './RequestList.tsx'
+import { useRequestStore } from '../../stores/useRequestStore.ts'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
+import { useState } from 'react'
 import styles from './Sidebar.module.css'
 
 /**
  * Left sidebar containing all controls.
- * Sections: Logo, Workspace, Prompt, Reference Images, Parameters, History.
+ * Sections: Logo, Workspace, Prompt, Requests, Reference Images, Parameters, History.
  */
 export function Sidebar() {
-  const { prompt, setPrompt, generate, isGenerating } = useGenerateStore()
+  const addRequest = useRequestStore((s) => s.addRequest)
   const activeId = useWorkspaceStore((s) => s.activeId)
+  const [prompt, setPrompt] = useState('')
 
   const handleSubmit = () => {
-    generate(activeId)
+    if (!prompt.trim()) return
+    addRequest(prompt.trim(), activeId)
+    setPrompt('')
   }
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    // Ctrl+Enter or Cmd+Enter to submit
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault()
       handleSubmit()
@@ -46,24 +50,20 @@ export function Sidebar() {
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               onKeyDown={handleKeyDown}
-              disabled={isGenerating}
             />
             <button
               className={styles.generateBtn}
               type="button"
               onClick={handleSubmit}
-              disabled={isGenerating || !prompt.trim()}
+              disabled={!prompt.trim()}
             >
-              {isGenerating ? (
-                <>
-                  <span className={styles.spinner} />
-                  Generating...
-                </>
-              ) : (
-                'Generate'
-              )}
+              Generate
             </button>
           </div>
+        </CollapsibleSection>
+
+        <CollapsibleSection title="Requests" defaultOpen>
+          <RequestList />
         </CollapsibleSection>
 
         <CollapsibleSection title="Reference Images" defaultOpen>

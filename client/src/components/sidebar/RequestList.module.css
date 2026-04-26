@@ -1,0 +1,141 @@
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.empty {
+  padding: var(--space-2) 0;
+}
+
+.emptyText {
+  font-size: var(--text-sm);
+  color: var(--text-tertiary);
+}
+
+/* ── Item ── */
+.item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  transition: background-color var(--duration-fast) var(--ease-out),
+              border-color var(--duration-fast) var(--ease-out);
+}
+
+.itemClickable {
+  cursor: pointer;
+}
+
+.itemClickable:hover {
+  background-color: var(--bg-hover);
+}
+
+.itemSelected {
+  background-color: var(--bg-active);
+  border-color: var(--accent-solid);
+}
+
+/* ── Sequence number ── */
+.seq {
+  flex-shrink: 0;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--text-tertiary);
+  min-width: 28px;
+  padding-top: 1px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Content ── */
+.content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.prompt {
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Status badge ── */
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+.statusQueued {
+  color: var(--text-tertiary);
+}
+
+.statusGenerating {
+  color: var(--accent-solid);
+}
+
+.statusCompleted {
+  color: var(--success);
+}
+
+.statusFailed {
+  color: var(--error);
+}
+
+.spinner {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid rgba(139, 92, 246, 0.3);
+  border-top-color: var(--accent-solid);
+  border-radius: 50%;
+  animation: spin 0.6s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ── Actions ── */
+.actions {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease-out);
+}
+
+.item:hover .actions {
+  opacity: 1;
+}
+
+.actionBtn {
+  padding: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  border-radius: var(--radius-sm);
+  line-height: 1;
+  transition: color var(--duration-fast) var(--ease-out),
+              background-color var(--duration-fast) var(--ease-out);
+}
+
+.actionBtn:hover {
+  color: var(--text-primary);
+  background-color: var(--bg-hover);
+}
+
+.retryBtn:hover {
+  color: var(--accent-solid);
+}
