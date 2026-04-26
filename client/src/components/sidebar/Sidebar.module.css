@@ -78,12 +78,35 @@
   transition: opacity var(--duration-fast) var(--ease-out);
 }
 
-.generateBtn:hover {
+.generateBtn:hover:not(:disabled) {
   opacity: 0.9;
 }
 
-.generateBtn:active {
+.generateBtn:active:not(:disabled) {
   opacity: 0.8;
+}
+
+.generateBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.textarea:disabled {
+  opacity: 0.6;
+}
+
+.spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: spin 0.6s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
 }
 
 /* ── Dropzone ── */

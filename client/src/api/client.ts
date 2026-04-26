@@ -1,0 +1,80 @@
+export type GenerateRequest = {
+  prompt: string
+  quality?: string
+  size?: string
+  moderation?: string
+  model?: string
+  mode?: 'auto' | 'direct'
+  references?: string[]
+  background?: string
+  outputCompression?: number
+  n?: number
+  workspaceId?: string | null
+}
+
+export type GeneratedImage = {
+  image: string       // data:image/png;base64,...
+  filename: string
+  revisedPrompt: string | null
+  usage: Record<string, unknown> | null
+}
+
+export type GenerateResponse = {
+  images: GeneratedImage[]
+  count: number
+}
+
+export type ErrorResponse = {
+  error: string
+  code?: string
+}
+
+/**
+ * Call the image generation API.
+ */
+export async function apiGenerate(req: GenerateRequest): Promise<GenerateResponse> {
+  const res = await fetch('/api/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  })
+
+  if (!res.ok) {
+    const err: ErrorResponse = await res.json()
+    throw new Error(err.error || `Generation failed (${res.status})`)
+  }
+
+  return res.json()
+}
+
+export type HistoryEntry = {
+  filename: string
+  prompt: string
+  revisedPrompt: string | null
+  quality: string
+  size: string
+  model: string
+  format: string
+  workspaceId: string | null
+  createdAt: number
+}
+
+/**
+ * Load generation history for a workspace.
+ */
+export async function apiLoadHistory(workspaceId: string | null): Promise<HistoryEntry[]> {
+  const params = workspaceId ? `?workspaceId=${workspaceId}` : ''
+  const res = await fetch(`/api/history${params}`)
+  if (!res.ok) throw new Error('Failed to load history')
+  const data = await res.json()
+  return data.entries
+}
+
+/**
+ * Get the URL for a history image.
+ */
+export function getHistoryImageUrl(workspaceId: string | null, filename: string): string {
+  const params = new URLSearchParams({ filename })
+  if (workspaceId) params.set('workspaceId', workspaceId)
+  return `/api/history/image?${params.toString()}`
+}

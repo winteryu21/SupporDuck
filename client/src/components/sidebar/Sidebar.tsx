@@ -1,12 +1,29 @@
 import { CollapsibleSection } from './CollapsibleSection.tsx'
 import { WorkspaceSelector } from './WorkspaceSelector.tsx'
+import { useGenerateStore } from '../../stores/useGenerateStore.ts'
+import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
 import styles from './Sidebar.module.css'
 
 /**
  * Left sidebar containing all controls.
- * Sections: Logo, Workspace, Prompt, Reference Images, Parameters, History, Utilities.
+ * Sections: Logo, Workspace, Prompt, Reference Images, Parameters, History.
  */
 export function Sidebar() {
+  const { prompt, setPrompt, generate, isGenerating } = useGenerateStore()
+  const activeId = useWorkspaceStore((s) => s.activeId)
+
+  const handleSubmit = () => {
+    generate(activeId)
+  }
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // Ctrl+Enter or Cmd+Enter to submit
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault()
+      handleSubmit()
+    }
+  }
+
   return (
     <div className={styles.container}>
       {/* ── Fixed header ── */}
@@ -26,9 +43,25 @@ export function Sidebar() {
               className={styles.textarea}
               placeholder="Describe the image you want to generate..."
               rows={4}
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              onKeyDown={handleKeyDown}
+              disabled={isGenerating}
             />
-            <button className={styles.generateBtn} type="button">
-              Generate
+            <button
+              className={styles.generateBtn}
+              type="button"
+              onClick={handleSubmit}
+              disabled={isGenerating || !prompt.trim()}
+            >
+              {isGenerating ? (
+                <>
+                  <span className={styles.spinner} />
+                  Generating...
+                </>
+              ) : (
+                'Generate'
+              )}
             </button>
           </div>
         </CollapsibleSection>
