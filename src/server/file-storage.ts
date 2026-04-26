@@ -15,13 +15,42 @@ function getWorkspaceDir(workspaceId: string | null): string {
 export type ImageMeta = {
   filename: string
   prompt: string
+  userPrompt: string
   revisedPrompt: string | null
+  mode: string
   quality: string
   size: string
-  model: string
   format: string
+  background: string | null
+  outputCompression: number | null
+  moderation: string
+  model: string
+  provider: string
   workspaceId: string | null
   createdAt: number
+  usage: Record<string, unknown> | null
+  webSearchCalls: number
+  responseId: string | null
+}
+
+export type SaveImageOpts = {
+  /** The prompt sent to the API (may be wrapped/modified). */
+  prompt: string
+  /** The original user input before any modification. */
+  userPrompt: string
+  revisedPrompt: string | null
+  mode: string
+  quality: string
+  size: string
+  format?: string
+  background?: string | null
+  outputCompression?: number | null
+  moderation: string
+  model: string
+  workspaceId: string | null
+  usage: Record<string, unknown> | null
+  webSearchCalls: number
+  responseId: string | null
 }
 
 /**
@@ -29,15 +58,7 @@ export type ImageMeta = {
  */
 export async function saveGeneratedImage(
   b64: string,
-  opts: {
-    prompt: string
-    quality: string
-    size: string
-    model: string
-    revisedPrompt: string | null
-    workspaceId: string | null
-    format?: string
-  },
+  opts: SaveImageOpts,
 ): Promise<ImageMeta> {
   const dir = getWorkspaceDir(opts.workspaceId)
   await mkdir(dir, { recursive: true })
@@ -52,13 +73,22 @@ export async function saveGeneratedImage(
   const meta: ImageMeta = {
     filename,
     prompt: opts.prompt,
+    userPrompt: opts.userPrompt,
     revisedPrompt: opts.revisedPrompt,
+    mode: opts.mode,
     quality: opts.quality,
     size: opts.size,
-    model: opts.model,
     format,
+    background: opts.background ?? null,
+    outputCompression: opts.outputCompression ?? null,
+    moderation: opts.moderation,
+    model: opts.model,
+    provider: 'oauth',
     workspaceId: opts.workspaceId,
     createdAt: Date.now(),
+    usage: opts.usage,
+    webSearchCalls: opts.webSearchCalls,
+    responseId: opts.responseId,
   }
 
   await writeFile(`${filepath}.json`, JSON.stringify(meta, null, 2))

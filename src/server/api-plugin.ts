@@ -80,11 +80,19 @@ export function apiPlugin(): Plugin {
             if (r.status === 'fulfilled' && r.value.b64) {
               const saved = await saveGeneratedImage(r.value.b64, {
                 prompt: prompt as string,
-                quality: (quality as string) ?? 'medium',
-                size: (size as string) ?? '1024x1024',
-                model: (model as string) ?? 'gpt-5.4-mini',
+                userPrompt: prompt as string,
                 revisedPrompt: r.value.revisedPrompt,
+                mode: (mode as string) ?? 'auto',
+                quality: (quality as string) ?? 'auto',
+                size: (size as string) ?? '1024x1024',
+                moderation: (moderation as string) ?? 'auto',
+                model: (model as string) ?? 'gpt-5.4-mini',
+                background: (background as string) ?? null,
+                outputCompression: (outputCompression as number) ?? null,
                 workspaceId: (workspaceId as string) ?? null,
+                usage: r.value.usage,
+                webSearchCalls: r.value.webSearchCalls,
+                responseId: r.value.responseId,
               })
               images.push({
                 image: `data:image/png;base64,${r.value.b64}`,
