@@ -56,7 +56,7 @@ export class ApiError extends Error {
  * Submit a generation request. Returns immediately with a job ID.
  * The server processes the request in the background.
  */
-export async function apiSubmitGenerate(req: GenerateRequest): Promise<SubmitResponse> {
+export async function apiSubmitGenerate(req: GenerateRequest, signal?: AbortSignal): Promise<SubmitResponse> {
   let res: Response
 
   try {
@@ -64,8 +64,10 @@ export async function apiSubmitGenerate(req: GenerateRequest): Promise<SubmitRes
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(req),
+      signal,
     })
-  } catch {
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') throw e
     throw new ApiError('Cannot connect to the server. Make sure to run: npm run dev', false)
   }
 

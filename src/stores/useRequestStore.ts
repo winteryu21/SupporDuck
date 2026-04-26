@@ -14,6 +14,9 @@ const RETRY_DELAY_MS = 2000
 /** Interval between job status polls in ms. */
 const POLL_INTERVAL_MS = 2000
 
+/** Timeout for a single submit request in ms. */
+const SUBMIT_TIMEOUT_MS = 30_000
+
 export type RequestStatus = 'queued' | 'generating' | 'completed' | 'failed'
 
 export type GenerateParams = Omit<GenerateRequest, 'prompt' | 'workspaceId'>
@@ -178,7 +181,7 @@ export const useRequestStore = create<RequestState>()(
       /** Submit a request to the server and start polling for its result. */
       async function submitRequest(id: string) {
         const request = get().requests.find((r) => r.id === id)
-        if (!request) return
+        if (!request || request.status !== 'queued') return
 
         // Mark as generating
         set((s) => ({
@@ -188,12 +191,22 @@ export const useRequestStore = create<RequestState>()(
         }))
 
         try {
-          const result = await apiSubmitGenerate({
-            prompt: request.prompt,
-            workspaceId: request.workspaceId,
-            requestId: id,
-            ...request.params,
-          })
+          // Timeout guard — if the server doesn't respond within SUBMIT_TIMEOUT_MS,
+          // abort the request so it doesn't hang forever.
+          const controller = new AbortController()
+          const timeout = setTimeout(() => controller.abort(), SUBMIT_TIMEOUT_MS)
+
+          let result
+          try {
+            result = await apiSubmitGenerate({
+              prompt: request.prompt,
+              workspaceId: request.workspaceId,
+              requestId: id,
+              ...request.params,
+            }, controller.signal)
+          } finally {
+            clearTimeout(timeout)
+          }
 
           // Store the server job ID — polling loop will pick it up
           set((s) => ({
@@ -204,7 +217,9 @@ export const useRequestStore = create<RequestState>()(
 
           ensurePolling()
         } catch (e) {
-          const msg = e instanceof Error ? e.message : 'Submission failed'
+          const msg = e instanceof Error
+            ? (e.name === 'AbortError' ? 'Request timed out' : e.message)
+            : 'Submission failed'
 
           set((s) => ({
             requests: s.requests.map((r) =>
@@ -317,79 +332,33 @@ export const useRequestStore = create<RequestState>()(
         setTimeout(() => {
           const { requests } = useRequestStore.getState()
 
-          // Mark orphaned queued requests (no jobId, can't resume) as failed
-          const hasOrphans = requests.some((r) => r.status === 'queued')
+          // Mark non-resumable requests as failed:
+          // - 'queued' → never submitted to server
+          // - 'generating' without jobId → submitted but server never confirmed
+          const hasOrphans = requests.some(
+            (r) => r.status === 'queued' || (r.status === 'generating' && !r.jobId),
+          )
           if (hasOrphans) {
             useRequestStore.setState((s) => ({
-              requests: s.requests.map((r) =>
-                r.status === 'queued'
-                  ? { ...r, status: 'failed' as const, error: 'Interrupted by page reload' }
-                  : r,
-              ),
+              requests: s.requests.map((r) => {
+                if (r.status === 'queued') {
+                  return { ...r, status: 'failed' as const, error: 'Interrupted by page reload' }
+                }
+                if (r.status === 'generating' && !r.jobId) {
+                  return { ...r, status: 'failed' as const, error: 'Interrupted by page reload' }
+                }
+                return r
+              }),
             }))
           }
 
-          // Resume polling for generating requests that have jobIds
+          // Resume polling for generating requests that have jobIds (server is still working)
           const hasActive = requests.some(
             (r) => r.status === 'generating' && r.jobId,
           )
           if (hasActive) {
             pollingActive = false
-            // Reuse the same pollLoop — it handles everything
-            pollingActive = true
-            ;(async () => {
-              while (true) {
-                const { requests: curr } = useRequestStore.getState()
-                const active = curr.filter(
-                  (r) => r.status === 'generating' && r.jobId,
-                )
-
-                if (active.length === 0) {
-                  pollingActive = false
-                  return
-                }
-
-                try {
-                  const response = await apiPollJobs(active.map((r) => r.jobId!))
-
-                  for (const req of active) {
-                    const job = response.jobs[req.jobId!]
-                    if (!job) {
-                      useRequestStore.setState((s) => ({
-                        requests: s.requests.map((r) =>
-                          r.id === req.id
-                            ? { ...r, status: 'failed' as const, error: 'Job expired on server', jobId: null }
-                            : r,
-                        ),
-                      }))
-                      continue
-                    }
-                    if (job.status === 'completed') {
-                      useRequestStore.setState((s) => ({
-                        requests: s.requests.map((r) =>
-                          r.id === req.id
-                            ? { ...r, status: 'completed' as const, images: job.images ?? [], requestedCount: job.requestedCount ?? 1 }
-                            : r,
-                        ),
-                        selectedId: s.selectedId ?? req.id,
-                      }))
-                    } else if (job.status === 'failed') {
-                      useRequestStore.setState((s) => ({
-                        requests: s.requests.map((r) =>
-                          r.id === req.id
-                            ? { ...r, status: 'failed' as const, error: job.error ?? 'Generation failed', jobId: null }
-                            : r,
-                        ),
-                      }))
-                    }
-                  }
-                } catch {
-                  // retry next iteration
-                }
-
-                await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
-              }
-            })()
+            ensurePolling()
           }
         }, 100)
       },
