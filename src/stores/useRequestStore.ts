@@ -47,7 +47,13 @@ let pollTimerId: ReturnType<typeof setInterval> | null = null
 
 function getStore() { return useRequestStore.getState() }
 function setStore(fn: (s: RequestState) => Partial<RequestState>) {
-  useRequestStore.setState(fn)
+  try {
+    useRequestStore.setState(fn)
+  } catch (e) {
+    // localStorage QuotaExceededError can bubble up from persist middleware.
+    // Log and continue — the in-memory state is still updated correctly.
+    console.warn('[store] setState error (likely localStorage quota):', e)
+  }
 }
 
 /** Set of request IDs currently being submitted (prevents double-submit). */
@@ -317,7 +323,13 @@ export const useRequestStore = create<RequestState>()(
     {
       name: 'supporduck-requests',
       partialize: (s) => ({
-        requests: s.requests,
+        // Strip base64 image data to avoid localStorage quota (~5MB limit).
+        // Images are already saved to disk by the server and can be
+        // loaded via the history API using the filename.
+        requests: s.requests.map((r) => ({
+          ...r,
+          images: r.images.map((img) => ({ ...img, image: '' })),
+        })),
         selectedId: s.selectedId,
         _seqCounter: s._seqCounter,
       }),

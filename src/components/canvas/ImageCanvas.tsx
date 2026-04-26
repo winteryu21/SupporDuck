@@ -1,5 +1,6 @@
 import { useRequestStore } from '../../stores/useRequestStore.ts'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
+import { getHistoryImageUrl } from '../../api/client.ts'
 import styles from './ImageCanvas.module.css'
 
 /**
@@ -19,15 +20,22 @@ export function ImageCanvas() {
   // Show selected request's image
   if (selected?.status === 'completed' && selected.images.length > 0) {
     const latest = selected.images[0]
-    return (
-      <div className={styles.canvas}>
-        <img
-          src={latest.image}
-          alt={latest.revisedPrompt || 'Generated image'}
-          className={styles.generatedImage}
-        />
-      </div>
-    )
+    // Use base64 data if available (current session), fall back to
+    // history API URL (after page reload, base64 is stripped from persist).
+    const src = latest.image || (latest.filename
+      ? getHistoryImageUrl(selected.workspaceId, latest.filename)
+      : '')
+    if (src) {
+      return (
+        <div className={styles.canvas}>
+          <img
+            src={src}
+            alt={latest.revisedPrompt || 'Generated image'}
+            className={styles.generatedImage}
+          />
+        </div>
+      )
+    }
   }
 
   // Placeholder
