@@ -79,7 +79,7 @@ export function apiPlugin(): Plugin {
           for (const r of results) {
             if (r.status === 'fulfilled' && r.value.b64) {
               const saved = await saveGeneratedImage(r.value.b64, {
-                prompt: prompt as string,
+                prompt: r.value.textPrompt,
                 userPrompt: prompt as string,
                 revisedPrompt: r.value.revisedPrompt,
                 mode: (mode as string) ?? 'auto',

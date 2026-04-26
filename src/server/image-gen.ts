@@ -91,5 +91,6 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
     throw new Error(`OAuth proxy returned ${res.status}: ${text.slice(0, 200)}`)
   }
 
-  return readImageStream(res)
+  const result = await readImageStream(res)
+  return { ...result, textPrompt }
 }

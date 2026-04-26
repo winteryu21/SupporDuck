@@ -4,6 +4,7 @@ export type StreamResult = {
   webSearchCalls: number
   revisedPrompt: string | null
   responseId: string | null
+  textPrompt: string
 }
 
 /**
@@ -72,5 +73,5 @@ export async function readImageStream(res: Response): Promise<StreamResult> {
     }
   }
 
-  return { b64: imageB64, usage, webSearchCalls, revisedPrompt, responseId }
+  return { b64: imageB64, usage, webSearchCalls, revisedPrompt, responseId, textPrompt: '' }
 }
