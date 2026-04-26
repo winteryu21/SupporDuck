@@ -5,7 +5,6 @@ import { ParamPanel } from './ParamPanel.tsx'
 import { useRequestStore } from '../../stores/useRequestStore.ts'
 import { useParamStore } from '../../stores/useParamStore.ts'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
-import { apiShutdownServer } from '../../api/client.ts'
 import { useState } from 'react'
 import styles from './Sidebar.module.css'
 
@@ -18,7 +17,6 @@ export function Sidebar() {
   const activeId = useWorkspaceStore((s) => s.activeId)
   const params = useParamStore()
   const [prompt, setPrompt] = useState('')
-  const [serverStatus, setServerStatus] = useState<'idle' | 'stopping' | 'stopped'>('idle')
 
   const handleSubmit = () => {
     if (!prompt.trim()) return
@@ -103,22 +101,6 @@ export function Sidebar() {
       <div className={styles.footer}>
         <button className={styles.themeToggle} type="button" aria-label="Toggle theme">
           ☾
-        </button>
-        <button
-          className={`${styles.stopServerBtn} ${serverStatus === 'stopped' ? styles.stopServerStopped : ''}`}
-          type="button"
-          disabled={serverStatus !== 'idle'}
-          onClick={async () => {
-            if (!confirm('Stop the server and clean up all ports?')) return
-            setServerStatus('stopping')
-            await apiShutdownServer()
-            setServerStatus('stopped')
-          }}
-          title="Stop server & clean up ports"
-        >
-          {serverStatus === 'idle' && '⏻ Stop Server'}
-          {serverStatus === 'stopping' && '⏳ Stopping...'}
-          {serverStatus === 'stopped' && '✓ Server Stopped'}
         </button>
       </div>
     </div>

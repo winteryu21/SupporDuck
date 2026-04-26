@@ -1,4 +1,5 @@
 export type ErrorCode =
+  | 'BAD_REQUEST'
   | 'RATE_LIMITED'
   | 'USAGE_LIMIT'
   | 'MODERATION_REFUSED'
@@ -84,12 +85,16 @@ export function classifyError(raw: string): ClassifiedError {
     return { code: 'OAUTH_UNAVAILABLE', status: 503, retryable: false, message: 'OAuth proxy not ready. Please wait or restart.' }
   }
 
+  // Bad request / input validation (400)
+  if (msg.includes('400') || msg.includes('invalid') || msg.includes('compression') || msg.includes('parameter')) {
+    return { code: 'BAD_REQUEST', status: 400, retryable: false, message: jsonMsg ?? 'Invalid request parameters.' }
+  }
+
   // Upstream server error (5xx)
   if (/\b5\d{2}\b/.test(msg) && !msg.includes('port')) {
     return { code: 'UPSTREAM_5XX', status: 502, retryable: true, message: 'OpenAI server error. Retrying...' }
   }
 
-  // Unknown
-  const fallback = jsonMsg ?? raw
-  return { code: 'UNKNOWN', status: 500, retryable: false, message: fallback.slice(0, 120) }
+  // Unknown — prefer extracted JSON message over raw text
+  return { code: 'UNKNOWN', status: 500, retryable: false, message: jsonMsg ?? raw.slice(0, 120) }
 }
