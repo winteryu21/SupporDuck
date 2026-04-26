@@ -20,7 +20,7 @@ function getStatusInfo(item: RequestItem) {
       }
     case 'failed':
       return {
-        label: item.retryCount > 0 ? `Failed (retry ${item.retryCount})` : 'Failed',
+        label: item.retryCount > 0 ? `Failed · retry ${item.retryCount}` : 'Failed',
         className: styles.statusFailed,
       }
   }
@@ -75,6 +75,9 @@ export function RequestList() {
                 )}
                 {status.label}
               </span>
+              {req.status === 'failed' && req.error && (
+                <p className={styles.errorReason}>{req.error}</p>
+              )}
             </div>
 
             {/* Actions */}
