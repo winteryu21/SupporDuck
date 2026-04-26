@@ -89,6 +89,10 @@
   color: var(--success);
 }
 
+.statusPartial {
+  color: var(--warning, #e8a230);
+}
+
 .statusFailed {
   color: var(--error);
 }

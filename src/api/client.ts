@@ -22,6 +22,7 @@ export type GeneratedImage = {
 export type GenerateResponse = {
   images: GeneratedImage[]
   count: number
+  requestedCount: number
 }
 
 export type ErrorResponse = {

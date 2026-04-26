@@ -21,6 +21,7 @@ export type RequestItem = {
   status: RequestStatus
   retryCount: number
   images: GeneratedImage[]
+  requestedCount: number
   error: string | null
   createdAt: number
   workspaceId: string | null
@@ -79,7 +80,12 @@ export const useRequestStore = create<RequestState>((set, get) => {
       set((s) => ({
         requests: s.requests.map((r) =>
           r.id === id
-            ? { ...r, status: 'completed' as const, images: result.images ?? [] }
+            ? {
+                ...r,
+                status: 'completed' as const,
+                images: result.images ?? [],
+                requestedCount: result.requestedCount ?? result.images?.length ?? 1,
+              }
             : r,
         ),
         selectedId: s.selectedId ?? id,
@@ -142,6 +148,7 @@ export const useRequestStore = create<RequestState>((set, get) => {
         status: 'queued',
         retryCount: 0,
         images: [],
+        requestedCount: params?.n ?? 1,
         error: null,
         createdAt: Date.now(),
         workspaceId,
@@ -180,6 +187,7 @@ export const useRequestStore = create<RequestState>((set, get) => {
         status: 'queued',
         retryCount: 0,
         images: [],
+        requestedCount: req.params.n ?? 1,
         error: null,
         createdAt: Date.now(),
         workspaceId: req.workspaceId,

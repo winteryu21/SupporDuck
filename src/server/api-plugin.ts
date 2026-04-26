@@ -125,7 +125,7 @@ export function apiPlugin(): Plugin {
           } else {
             console.log(`[gen] ✓ ${images.length} image(s) saved (${elapsed}s)`)
           }
-          json(res, 200, { images, count: images.length })
+          json(res, 200, { images, count: images.length, requestedCount: count })
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err)
           const classified = classifyError(msg)

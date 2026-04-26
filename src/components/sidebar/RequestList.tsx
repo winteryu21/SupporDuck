@@ -18,11 +18,15 @@ function getStatusInfo(item: RequestItem) {
           : 'Generating...',
         className: styles.statusGenerating,
       }
-    case 'completed':
+    case 'completed': {
+      const partial = item.requestedCount > 1 && item.images.length < item.requestedCount
       return {
-        label: `Done (${item.images.length})`,
-        className: styles.statusCompleted,
+        label: partial
+          ? `Done (${item.images.length}/${item.requestedCount})`
+          : `Done (${item.images.length})`,
+        className: partial ? styles.statusPartial : styles.statusCompleted,
       }
+    }
     case 'failed':
       return {
         label: item.retryCount > 0 ? `Failed · retry ${item.retryCount}` : 'Failed',
