@@ -137,7 +137,7 @@ export function ParamPanel() {
             id="param-compression"
             className={styles.slider}
             type="range"
-            min={1}
+            min={25}
             max={100}
             value={params.outputCompression}
             onChange={(e) => setParam('outputCompression', Number(e.target.value))}

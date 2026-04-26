@@ -20,13 +20,14 @@ export function Sidebar() {
 
   const handleSubmit = () => {
     if (!prompt.trim()) return
+    const needsCompression = params.format === 'webp' || params.format === 'jpeg'
     addRequest(prompt.trim(), activeId, {
       quality: params.quality,
       size: params.size,
       moderation: params.moderation,
       mode: params.mode,
       background: params.background,
-      outputCompression: params.outputCompression,
+      ...(needsCompression && { outputCompression: params.outputCompression }),
       n: params.n,
     })
     setPrompt('')
