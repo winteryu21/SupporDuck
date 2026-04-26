@@ -3,7 +3,7 @@ import { WorkspaceSelector } from './WorkspaceSelector.tsx'
 import { RequestList } from './RequestList.tsx'
 import { ParamPanel } from './ParamPanel.tsx'
 import { useRequestStore } from '../../stores/useRequestStore.ts'
-import { useParamStore } from '../../stores/useParamStore.ts'
+import { useParamStore, validateCustomSize } from '../../stores/useParamStore.ts'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
 import { useState } from 'react'
 import styles from './Sidebar.module.css'
@@ -20,10 +20,19 @@ export function Sidebar() {
 
   const handleSubmit = () => {
     if (!prompt.trim()) return
+
+    // Resolve size: custom → WxH string
+    let resolvedSize = params.size
+    if (params.size === 'custom') {
+      const err = validateCustomSize(params.customWidth, params.customHeight)
+      if (err) return // Block submit if custom size is invalid
+      resolvedSize = `${params.customWidth}x${params.customHeight}`
+    }
+
     const needsCompression = params.format === 'webp' || params.format === 'jpeg'
     addRequest(prompt.trim(), activeId, {
       quality: params.quality,
-      size: params.size,
+      size: resolvedSize,
       moderation: params.moderation,
       mode: params.mode,
       background: params.background,

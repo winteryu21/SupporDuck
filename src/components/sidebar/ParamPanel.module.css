@@ -51,6 +51,62 @@
   box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.15);
 }
 
+/* ── Custom Size ── */
+.customSizeRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+.sizeInput {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-2);
+  font-size: var(--text-sm);
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  background-color: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  outline: none;
+  transition: border-color var(--duration-fast) var(--ease-out);
+  -moz-appearance: textfield;
+}
+
+.sizeInput::-webkit-inner-spin-button,
+.sizeInput::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.sizeInput:focus {
+  border-color: var(--accent-solid);
+  box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.15);
+}
+
+.sizeSeparator {
+  font-size: var(--text-sm);
+  color: var(--text-tertiary);
+  flex-shrink: 0;
+}
+
+.sizeError {
+  width: 100%;
+  font-size: var(--text-xs);
+  color: var(--status-failed);
+  margin: 0;
+}
+
+.sizeHint {
+  width: 100%;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  margin: 0;
+}
+
 /* ── Counter ── */
 .counterRow {
   display: flex;

@@ -1,4 +1,4 @@
-import { useParamStore, PARAM_OPTIONS } from '../../stores/useParamStore.ts'
+import { useParamStore, PARAM_OPTIONS, validateCustomSize } from '../../stores/useParamStore.ts'
 import styles from './ParamPanel.module.css'
 
 /**
@@ -30,7 +30,7 @@ export function ParamPanel() {
       </div>
 
       {/* Size */}
-      <div className={styles.field}>
+      <div className={params.size === 'custom' ? `${styles.field} ${styles.fieldFull}` : styles.field}>
         <label className={styles.label} htmlFor="param-size">Size</label>
         <select
           id="param-size"
@@ -42,6 +42,38 @@ export function ParamPanel() {
             <option key={o.value} value={o.value}>{o.label}</option>
           ))}
         </select>
+        {params.size === 'custom' && (() => {
+          const err = validateCustomSize(params.customWidth, params.customHeight)
+          return (
+            <div className={styles.customSizeRow}>
+              <input
+                className={styles.sizeInput}
+                type="number"
+                min={256}
+                step={16}
+                value={params.customWidth}
+                onChange={(e) => setParam('customWidth', Number(e.target.value))}
+                placeholder="W"
+              />
+              <span className={styles.sizeSeparator}>×</span>
+              <input
+                className={styles.sizeInput}
+                type="number"
+                min={256}
+                step={16}
+                value={params.customHeight}
+                onChange={(e) => setParam('customHeight', Number(e.target.value))}
+                placeholder="H"
+              />
+              {err && <p className={styles.sizeError}>{err}</p>}
+              {!err && (
+                <p className={styles.sizeHint}>
+                  {((params.customWidth * params.customHeight) / 1_000_000).toFixed(1)}MP
+                </p>
+              )}
+            </div>
+          )
+        })()}
       </div>
 
       <div className={styles.field}>
