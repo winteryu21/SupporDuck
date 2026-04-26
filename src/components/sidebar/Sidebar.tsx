@@ -3,7 +3,7 @@ import { WorkspaceSelector } from './WorkspaceSelector.tsx'
 import { RequestList } from './RequestList.tsx'
 import { ParamPanel } from './ParamPanel.tsx'
 import { useRequestStore } from '../../stores/useRequestStore.ts'
-import { useParamStore, validateCustomSize } from '../../stores/useParamStore.ts'
+import { useParamStore, PARAM_OPTIONS, validateCustomSize } from '../../stores/useParamStore.ts'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
 import { useState } from 'react'
 import styles from './Sidebar.module.css'
@@ -38,6 +38,7 @@ export function Sidebar() {
       background: params.background,
       ...(needsCompression && { outputCompression: params.outputCompression }),
       n: params.n,
+      model: params.model,
     })
   }
 
@@ -54,6 +55,16 @@ export function Sidebar() {
       <div className={styles.header}>
         <span className={styles.logo}>🦆</span>
         <h1 className={styles.title}>SupporDuck</h1>
+        <select
+          className={styles.modelSelect}
+          value={params.model}
+          onChange={(e) => params.setParam('model', e.target.value)}
+          aria-label="Model"
+        >
+          {PARAM_OPTIONS.model.map((opt) => (
+            <option key={opt.value} value={opt.value}>{opt.label}</option>
+          ))}
+        </select>
       </div>
 
       {/* ── Workspace selector (always visible) ── */}

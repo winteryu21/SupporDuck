@@ -40,6 +40,11 @@ export const PARAM_OPTIONS = {
     { value: 'auto', label: 'Auto (enhanced)' },
     { value: 'direct', label: 'Direct (as-is)' },
   ],
+  model: [
+    { value: 'gpt-5.4-mini', label: 'gpt-5.4-mini' },
+    { value: 'gpt-5.4', label: 'gpt-5.4' },
+    { value: 'gpt-5.5', label: 'gpt-5.5' },
+  ],
 } as const
 
 /** Validate a custom size: both dimensions must be multiples of 16, min 256, max total ~8MP. */
@@ -60,6 +65,7 @@ export type ParamState = {
   background: string
   moderation: string
   mode: 'auto' | 'direct'
+  model: string
   n: number
   outputCompression: number
 
@@ -79,6 +85,7 @@ const DEFAULTS: Omit<ParamState, 'setParam' | 'resetAll'> = {
   background: 'auto',
   moderation: 'auto',
   mode: 'auto',
+  model: 'gpt-5.4-mini',
   n: 1,
   outputCompression: 90,
 }
