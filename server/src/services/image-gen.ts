@@ -93,26 +93,3 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
 
   return readImageStream(res)
 }
-
-/**
- * Generate with a single retry on failure or empty response.
- */
-export async function generateWithRetry(
-  params: GenerateParams,
-  maxRetries = 1,
-): Promise<StreamResult> {
-  let lastErr: Error | undefined
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    try {
-      const result = await generateImage(params)
-      if (result.b64) return result
-      lastErr = new Error('Empty response (output filter blocked)')
-    } catch (e) {
-      lastErr = e instanceof Error ? e : new Error(String(e))
-    }
-    if (attempt < maxRetries) {
-      console.log(`[gen] Retry ${attempt + 1}/${maxRetries}...`)
-    }
-  }
-  throw lastErr ?? new Error('Generation failed')
-}
