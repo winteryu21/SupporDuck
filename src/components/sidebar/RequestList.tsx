@@ -73,7 +73,7 @@ export function RequestList() {
 
             {/* Prompt & status */}
             <div className={styles.content}>
-              <p className={styles.prompt}>{truncatePrompt(req.prompt)}</p>
+              <p className={styles.prompt} title={req.prompt}>{truncatePrompt(req.prompt)}</p>
               <span className={`${styles.status} ${status.className}`}>
                 {req.status === 'generating' && (
                   <span className={styles.spinner} />
@@ -81,7 +81,7 @@ export function RequestList() {
                 {status.label}
               </span>
               {req.status === 'failed' && req.error && (
-                <p className={styles.errorReason}>{req.error}</p>
+                <p className={styles.errorReason} title={req.error}>{req.error}</p>
               )}
             </div>
 
