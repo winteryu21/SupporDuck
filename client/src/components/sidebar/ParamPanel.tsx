@@ -10,6 +10,7 @@ export function ParamPanel() {
   const { setParam } = params
 
   const showCompression = params.format === 'webp' || params.format === 'jpeg'
+  const supportsTransparency = params.format !== 'jpeg'
 
   return (
     <div className={styles.grid}>
@@ -43,14 +44,19 @@ export function ParamPanel() {
         </select>
       </div>
 
-      {/* Format */}
       <div className={styles.field}>
         <label className={styles.label} htmlFor="param-format">Format</label>
         <select
           id="param-format"
           className={styles.select}
           value={params.format}
-          onChange={(e) => setParam('format', e.target.value)}
+          onChange={(e) => {
+            setParam('format', e.target.value)
+            // JPEG doesn't support transparency — auto-fix
+            if (e.target.value === 'jpeg' && params.background === 'transparent') {
+              setParam('background', 'opaque')
+            }
+          }}
         >
           {PARAM_OPTIONS.format.map((o) => (
             <option key={o.value} value={o.value}>{o.label}</option>
@@ -68,7 +74,13 @@ export function ParamPanel() {
           onChange={(e) => setParam('background', e.target.value)}
         >
           {PARAM_OPTIONS.background.map((o) => (
-            <option key={o.value} value={o.value}>{o.label}</option>
+            <option
+              key={o.value}
+              value={o.value}
+              disabled={o.value === 'transparent' && !supportsTransparency}
+            >
+              {o.label}{o.value === 'transparent' && !supportsTransparency ? ' (N/A for JPEG)' : ''}
+            </option>
           ))}
         </select>
       </div>

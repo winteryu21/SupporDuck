@@ -36,6 +36,12 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
     outputCompression,
   } = params
 
+  // JPEG does not support transparency — silently fix
+  const resolvedBackground =
+    background === 'transparent' && params.outputCompression !== undefined
+      ? 'opaque'
+      : background
+
   const tools = [
     { type: 'web_search' as const },
     {
@@ -43,7 +49,7 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
       quality,
       size,
       moderation,
-      ...(background ? { background } : {}),
+      ...(resolvedBackground ? { background: resolvedBackground } : {}),
       ...(outputCompression !== undefined ? { output_compression: outputCompression } : {}),
     },
   ]
