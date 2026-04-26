@@ -1,9 +1,10 @@
 import { CollapsibleSection } from './CollapsibleSection.tsx'
+import { WorkspaceSelector } from './WorkspaceSelector.tsx'
 import styles from './Sidebar.module.css'
 
 /**
  * Left sidebar containing all controls.
- * Sections: Logo, Prompt, Reference Images, Parameters, History, Utilities.
+ * Sections: Logo, Workspace, Prompt, Reference Images, Parameters, History, Utilities.
  */
 export function Sidebar() {
   return (
@@ -13,6 +14,9 @@ export function Sidebar() {
         <span className={styles.logo}>🦆</span>
         <h1 className={styles.title}>SupporDuck</h1>
       </div>
+
+      {/* ── Workspace selector (always visible) ── */}
+      <WorkspaceSelector />
 
       {/* ── Scrollable sections ── */}
       <div className={styles.sections}>
