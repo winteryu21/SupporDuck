@@ -12,7 +12,12 @@ function getStatusInfo(item: RequestItem) {
     case 'queued':
       return { label: 'Queued', className: styles.statusQueued }
     case 'generating':
-      return { label: 'Generating...', className: styles.statusGenerating }
+      return {
+        label: item.retryCount > 0
+          ? `Generating... (retry ${item.retryCount}/4)`
+          : 'Generating...',
+        className: styles.statusGenerating,
+      }
     case 'completed':
       return {
         label: `Done (${item.images.length})`,

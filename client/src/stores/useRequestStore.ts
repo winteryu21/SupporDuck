@@ -1,8 +1,14 @@
 import { create } from 'zustand'
-import { apiGenerate, type GeneratedImage } from '../api/client.ts'
+import { apiGenerate, ApiError, type GeneratedImage } from '../api/client.ts'
 
 /** Maximum number of concurrent generation requests. */
 const MAX_CONCURRENT = 3
+
+/** Maximum auto-retry attempts for retryable errors. */
+const MAX_AUTO_RETRIES = 4
+
+/** Delay between auto-retries in ms. */
+const RETRY_DELAY_MS = 2000
 
 export type RequestStatus = 'queued' | 'generating' | 'completed' | 'failed'
 
@@ -33,6 +39,7 @@ type RequestState = {
 /**
  * Manages the generation request queue.
  * Supports parallel execution up to MAX_CONCURRENT, with overflow queued.
+ * Retryable errors are auto-retried up to MAX_AUTO_RETRIES times.
  */
 export const useRequestStore = create<RequestState>((set, get) => {
   /** Start processing queued requests if capacity allows. */
@@ -47,7 +54,7 @@ export const useRequestStore = create<RequestState>((set, get) => {
     }
   }
 
-  /** Execute a single request. */
+  /** Execute a single request with auto-retry for retryable errors. */
   async function executeRequest(id: string) {
     // Mark as generating
     set((s) => ({
@@ -71,18 +78,44 @@ export const useRequestStore = create<RequestState>((set, get) => {
             ? { ...r, status: 'completed' as const, images: result.images ?? [] }
             : r,
         ),
-        // Auto-select the completed request if nothing is selected
         selectedId: s.selectedId ?? id,
       }))
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Generation failed'
-      set((s) => ({
-        requests: s.requests.map((r) =>
-          r.id === id
-            ? { ...r, status: 'failed' as const, error: msg }
-            : r,
-        ),
-      }))
+      const isRetryable = e instanceof ApiError && e.retryable
+      const currentRetry = request.retryCount
+
+      if (isRetryable && currentRetry < MAX_AUTO_RETRIES) {
+        // Auto-retry: increment count, wait, then retry
+        set((s) => ({
+          requests: s.requests.map((r) =>
+            r.id === id
+              ? { ...r, retryCount: currentRetry + 1 }
+              : r,
+          ),
+        }))
+
+        await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS))
+
+        // Check if request still exists (might have been dismissed)
+        const stillExists = get().requests.find((r) => r.id === id)
+        if (stillExists && stillExists.status === 'generating') {
+          return executeRequest(id)
+        }
+      } else {
+        // Final failure
+        const failMessage = isRetryable
+          ? `${msg} (failed after ${currentRetry + 1} attempts)`
+          : msg
+
+        set((s) => ({
+          requests: s.requests.map((r) =>
+            r.id === id
+              ? { ...r, status: 'failed' as const, error: failMessage }
+              : r,
+          ),
+        }))
+      }
     }
 
     // Process next in queue
@@ -115,13 +148,12 @@ export const useRequestStore = create<RequestState>((set, get) => {
         _seqCounter: seq,
       }))
 
-      // Kick off processing
       processQueue()
     },
 
     cancelRequest: (id) => {
       const req = get().requests.find((r) => r.id === id)
-      if (req?.status !== 'queued') return // Can only cancel queued items
+      if (req?.status !== 'queued') return
 
       set((s) => ({
         requests: s.requests.filter((r) => r.id !== id),
@@ -141,7 +173,7 @@ export const useRequestStore = create<RequestState>((set, get) => {
         seq,
         prompt: req.prompt,
         status: 'queued',
-        retryCount: req.retryCount + 1,
+        retryCount: 0, // Manual retry resets count
         images: [],
         error: null,
         createdAt: Date.now(),

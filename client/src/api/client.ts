@@ -27,6 +27,16 @@ export type GenerateResponse = {
 export type ErrorResponse = {
   error: string
   code?: string
+  retryable?: boolean
+}
+
+/** Custom error that carries retryable flag from the server. */
+export class ApiError extends Error {
+  retryable: boolean
+  constructor(message: string, retryable = false) {
+    super(message)
+    this.retryable = retryable
+  }
 }
 
 /**
@@ -43,20 +53,23 @@ export async function apiGenerate(req: GenerateRequest): Promise<GenerateRespons
       body: JSON.stringify(req),
     })
   } catch {
-    throw new Error('Cannot connect to the server. Make sure to run: npm run dev')
+    throw new ApiError('Cannot connect to the server. Make sure to run: npm run dev', false)
   }
 
   if (!res.ok) {
-    // The response might be HTML (e.g., Vite proxy error) instead of JSON
     const contentType = res.headers.get('content-type') ?? ''
     if (contentType.includes('application/json')) {
       const err: ErrorResponse = await res.json()
-      throw new Error(err.error || `Generation failed (${res.status})`)
+      throw new ApiError(
+        err.error || `Generation failed (${res.status})`,
+        err.retryable ?? false,
+      )
     }
-    throw new Error(
+    throw new ApiError(
       res.status === 502 || res.status === 504
         ? 'Backend server is not running. Start it with: npm run dev'
         : `Server error (${res.status}). Check the server console.`,
+      false,
     )
   }
 

@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from 'express'
-import { generateWithRetry } from '../services/image-gen.ts'
+import { generateImage } from '../services/image-gen.ts'
 import { saveGeneratedImage } from '../services/file-storage.ts'
 import { classifyError } from '../errors/classify.ts'
 
@@ -34,7 +34,7 @@ generateRouter.post('/', async (req: Request, res: Response) => {
 
     const results = await Promise.allSettled(
       Array.from({ length: count }, () =>
-        generateWithRetry({
+        generateImage({
           prompt, quality, size, moderation, model, mode,
           references, background, outputCompression,
         }),
@@ -67,7 +67,7 @@ generateRouter.post('/', async (req: Request, res: Response) => {
         ? (firstError.reason as Error).message
         : 'All generation attempts failed (output filter)'
       const classified = classifyError(errMsg)
-      res.status(classified.status).json({ error: classified.message, code: classified.code })
+      res.status(classified.status).json({ error: classified.message, code: classified.code, retryable: classified.retryable })
       return
     }
 
@@ -75,6 +75,6 @@ generateRouter.post('/', async (req: Request, res: Response) => {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     const classified = classifyError(msg)
-    res.status(classified.status).json({ error: classified.message, code: classified.code })
+    res.status(classified.status).json({ error: classified.message, code: classified.code, retryable: classified.retryable })
   }
 })
