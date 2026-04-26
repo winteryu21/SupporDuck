@@ -58,6 +58,9 @@ export function apiPlugin(): Plugin {
           }
 
           const count = Math.min(Math.max(parseInt(String(n)) || 1, 1), 8)
+          const promptPreview = String(prompt).slice(0, 60) + (String(prompt).length > 60 ? '...' : '')
+          const startTime = Date.now()
+          console.log(`[gen] ← "${promptPreview}" (n=${count}, ${mode || 'auto'}, ${size || 'auto'})`)
 
           const results = await Promise.allSettled(
             Array.from({ length: count }, () =>
@@ -109,14 +112,18 @@ export function apiPlugin(): Plugin {
               ? (firstError.reason as Error).message
               : 'All generation attempts failed (output filter)'
             const classified = classifyError(errMsg)
+            console.log(`[gen] ✗ ${classified.code} (${((Date.now() - startTime) / 1000).toFixed(1)}s) — ${classified.message}`)
             json(res, classified.status, { error: classified.message, code: classified.code, retryable: classified.retryable })
             return
           }
 
+          const elapsed = ((Date.now() - startTime) / 1000).toFixed(1)
+          console.log(`[gen] ✓ ${images.length} image(s) saved (${elapsed}s)`)
           json(res, 200, { images, count: images.length })
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err)
           const classified = classifyError(msg)
+          console.log(`[gen] ✗ ${classified.code} — ${classified.message}`)
           json(res, classified.status, { error: classified.message, code: classified.code, retryable: classified.retryable })
         }
       })
