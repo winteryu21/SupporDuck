@@ -11,6 +11,13 @@ function getStatusInfo(item: RequestItem) {
   switch (item.status) {
     case 'queued':
       return { label: 'Queued', className: styles.statusQueued }
+    case 'submitting':
+      return {
+        label: item.retryCount > 0
+          ? `Submitting... (retry ${item.retryCount}/4)`
+          : 'Submitting...',
+        className: styles.statusGenerating,
+      }
     case 'generating':
       return {
         label: item.retryCount > 0
@@ -54,7 +61,7 @@ export function RequestList({ filter }: RequestListProps) {
   } = useRequestStore()
 
   const filtered = filter === 'active'
-    ? requests.filter((r) => r.status === 'queued' || r.status === 'generating')
+    ? requests.filter((r) => r.status === 'queued' || r.status === 'submitting' || r.status === 'generating')
     : requests.filter((r) => r.status === 'completed' || r.status === 'failed')
 
   if (filtered.length === 0) {
@@ -89,7 +96,7 @@ export function RequestList({ filter }: RequestListProps) {
             <div className={styles.content}>
               <p className={styles.prompt} title={req.prompt}>{truncatePrompt(req.prompt)}</p>
               <span className={`${styles.status} ${status.className}`}>
-                {req.status === 'generating' && (
+                {(req.status === 'submitting' || req.status === 'generating') && (
                   <span className={styles.spinner} />
                 )}
                 {status.label}
