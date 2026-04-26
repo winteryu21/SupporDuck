@@ -10,6 +10,7 @@ export type GenerateRequest = {
   outputCompression?: number
   n?: number
   workspaceId?: string | null
+  requestId?: string
 }
 
 export type GeneratedImage = {
@@ -19,10 +20,21 @@ export type GeneratedImage = {
   usage: Record<string, unknown> | null
 }
 
-export type GenerateResponse = {
+export type SubmitResponse = {
+  jobId: string
+}
+
+export type JobStatus = {
+  status: 'generating' | 'completed' | 'failed'
   images: GeneratedImage[]
-  count: number
   requestedCount: number
+  error: string | null
+  errorCode: string | null
+  retryable: boolean
+}
+
+export type JobsResponse = {
+  jobs: Record<string, JobStatus | null>
 }
 
 export type ErrorResponse = {
@@ -41,10 +53,10 @@ export class ApiError extends Error {
 }
 
 /**
- * Call the image generation API.
- * Handles network failures and non-JSON error responses gracefully.
+ * Submit a generation request. Returns immediately with a job ID.
+ * The server processes the request in the background.
  */
-export async function apiGenerate(req: GenerateRequest): Promise<GenerateResponse> {
+export async function apiSubmitGenerate(req: GenerateRequest): Promise<SubmitResponse> {
   let res: Response
 
   try {
@@ -66,14 +78,18 @@ export async function apiGenerate(req: GenerateRequest): Promise<GenerateRespons
         err.retryable ?? false,
       )
     }
-    throw new ApiError(
-      res.status === 502 || res.status === 504
-        ? 'Backend server is not running. Start it with: npm run dev'
-        : `Server error (${res.status}). Check the server console.`,
-      false,
-    )
+    throw new ApiError(`Server error (${res.status}). Check the server console.`, false)
   }
 
+  return res.json()
+}
+
+/**
+ * Poll for the status of one or more jobs.
+ */
+export async function apiPollJobs(ids: string[]): Promise<JobsResponse> {
+  const res = await fetch(`/api/jobs?ids=${ids.join(',')}`)
+  if (!res.ok) throw new ApiError('Failed to poll job status', false)
   return res.json()
 }
 

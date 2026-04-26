@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import { apiGenerate, ApiError, type GeneratedImage, type GenerateRequest } from '../api/client.ts'
+import { apiSubmitGenerate, apiPollJobs, ApiError, type GeneratedImage, type GenerateRequest } from '../api/client.ts'
 
 /** Maximum number of concurrent generation requests. */
 const MAX_CONCURRENT = 6
@@ -10,6 +10,9 @@ const MAX_AUTO_RETRIES = 4
 
 /** Delay between auto-retries in ms. */
 const RETRY_DELAY_MS = 2000
+
+/** Interval between job status polls in ms. */
+const POLL_INTERVAL_MS = 2000
 
 export type RequestStatus = 'queued' | 'generating' | 'completed' | 'failed'
 
@@ -27,6 +30,8 @@ export type RequestItem = {
   createdAt: number
   workspaceId: string | null
   params: GenerateParams
+  /** Server-side job ID for polling. */
+  jobId: string | null
 }
 
 type RequestState = {
@@ -41,182 +46,241 @@ type RequestState = {
   dismissRequest: (id: string) => void
 }
 
+/** Tracks whether the polling loop is running. */
+let pollingActive = false
+
 /**
  * Manages the generation request queue.
- * Supports parallel execution up to MAX_CONCURRENT, with overflow queued.
- * Retryable errors are auto-retried up to MAX_AUTO_RETRIES times.
+ * Uses a submit+poll pattern: POST creates a server-side job,
+ * then the client polls GET /api/jobs for results.
  * Persisted to localStorage so request history survives page reloads.
  */
 export const useRequestStore = create<RequestState>()(
   persist(
     (set, get) => {
-  /** Start processing queued requests if capacity allows. */
-  function processQueue() {
-    const { requests } = get()
-    const activeCount = requests.filter((r) => r.status === 'generating').length
-    const queued = requests.filter((r) => r.status === 'queued')
-    const slotsAvailable = MAX_CONCURRENT - activeCount
+      /** Start the polling loop if not already running. */
+      function startPolling() {
+        if (pollingActive) return
+        pollingActive = true
+        pollLoop()
+      }
 
-    for (let i = 0; i < Math.min(slotsAvailable, queued.length); i++) {
-      executeRequest(queued[i].id)
-    }
-  }
+      /** Polling loop — checks server for active job statuses. */
+      async function pollLoop() {
+        while (true) {
+          const { requests } = get()
+          const activeJobs = requests.filter(
+            (r) => r.status === 'generating' && r.jobId,
+          )
 
-  /** Execute a single request with auto-retry for retryable errors. */
-  async function executeRequest(id: string) {
-    // Mark as generating
-    set((s) => ({
-      requests: s.requests.map((r) =>
-        r.id === id ? { ...r, status: 'generating' as const } : r,
-      ),
-    }))
+          if (activeJobs.length === 0) {
+            pollingActive = false
+            return
+          }
 
-    const request = get().requests.find((r) => r.id === id)
-    if (!request) return
+          try {
+            const jobIds = activeJobs.map((r) => r.jobId!)
+            const response = await apiPollJobs(jobIds)
 
-    try {
-      const result = await apiGenerate({
-        prompt: request.prompt,
-        workspaceId: request.workspaceId,
-        ...request.params,
-      })
+            for (const req of activeJobs) {
+              const job = response.jobs[req.jobId!]
+              if (!job) continue
 
-      set((s) => ({
-        requests: s.requests.map((r) =>
-          r.id === id
-            ? {
-                ...r,
-                status: 'completed' as const,
-                images: result.images ?? [],
-                requestedCount: result.requestedCount ?? result.images?.length ?? 1,
+              if (job.status === 'completed') {
+                set((s) => ({
+                  requests: s.requests.map((r) =>
+                    r.id === req.id
+                      ? {
+                          ...r,
+                          status: 'completed' as const,
+                          images: job.images ?? [],
+                          requestedCount: job.requestedCount ?? job.images?.length ?? 1,
+                        }
+                      : r,
+                  ),
+                  selectedId: s.selectedId ?? req.id,
+                }))
+                processQueue()
+              } else if (job.status === 'failed') {
+                const isRetryable = job.retryable
+                const currentRetry = req.retryCount
+
+                if (isRetryable && currentRetry < MAX_AUTO_RETRIES) {
+                  // Auto-retry
+                  set((s) => ({
+                    requests: s.requests.map((r) =>
+                      r.id === req.id
+                        ? { ...r, retryCount: currentRetry + 1, status: 'queued' as const, jobId: null }
+                        : r,
+                    ),
+                  }))
+                  // Wait before resubmitting
+                  await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS))
+                  processQueue()
+                } else {
+                  // Final failure
+                  const failMessage = isRetryable
+                    ? `${job.error ?? 'Generation failed'} (failed after ${currentRetry + 1} attempts)`
+                    : (job.error ?? 'Generation failed')
+                  set((s) => ({
+                    requests: s.requests.map((r) =>
+                      r.id === req.id
+                        ? { ...r, status: 'failed' as const, error: failMessage, jobId: null }
+                        : r,
+                    ),
+                  }))
+                  processQueue()
+                }
               }
-            : r,
-        ),
-        selectedId: s.selectedId ?? id,
-      }))
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Generation failed'
-      const isRetryable = e instanceof ApiError && e.retryable
-      const currentRetry = request.retryCount
+              // 'generating' → keep polling
+            }
+          } catch {
+            // Poll failed — will retry on next iteration
+          }
 
-      if (isRetryable && currentRetry < MAX_AUTO_RETRIES) {
-        // Auto-retry: increment count, wait, then retry
-        set((s) => ({
-          requests: s.requests.map((r) =>
-            r.id === id
-              ? { ...r, retryCount: currentRetry + 1 }
-              : r,
-          ),
-        }))
-
-        await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS))
-
-        // Check if request still exists (might have been dismissed)
-        const stillExists = get().requests.find((r) => r.id === id)
-        if (stillExists && stillExists.status === 'generating') {
-          return executeRequest(id)
+          await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
         }
-      } else {
-        // Final failure
-        const failMessage = isRetryable
-          ? `${msg} (failed after ${currentRetry + 1} attempts)`
-          : msg
+      }
 
+      /** Start processing queued requests if capacity allows. */
+      function processQueue() {
+        const { requests } = get()
+        const activeCount = requests.filter((r) => r.status === 'generating').length
+        const queued = requests.filter((r) => r.status === 'queued')
+        const slotsAvailable = MAX_CONCURRENT - activeCount
+
+        for (let i = 0; i < Math.min(slotsAvailable, queued.length); i++) {
+          submitRequest(queued[i].id)
+        }
+      }
+
+      /** Submit a request to the server and start polling for its result. */
+      async function submitRequest(id: string) {
+        const request = get().requests.find((r) => r.id === id)
+        if (!request) return
+
+        // Mark as generating
         set((s) => ({
           requests: s.requests.map((r) =>
-            r.id === id
-              ? { ...r, status: 'failed' as const, error: failMessage }
-              : r,
+            r.id === id ? { ...r, status: 'generating' as const } : r,
           ),
         }))
-      }
-    }
 
-    // Process next in queue
-    processQueue()
-  }
+        try {
+          const result = await apiSubmitGenerate({
+            prompt: request.prompt,
+            workspaceId: request.workspaceId,
+            requestId: id,
+            ...request.params,
+          })
 
-  return {
-    requests: [],
-    selectedId: null,
-    _seqCounter: 0,
+          // Store the server job ID and start polling
+          set((s) => ({
+            requests: s.requests.map((r) =>
+              r.id === id ? { ...r, jobId: result.jobId } : r,
+            ),
+          }))
 
-    addRequest: (prompt, workspaceId, params = {}) => {
-      const id = `req_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
-      const seq = get()._seqCounter + 1
+          startPolling()
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : 'Submission failed'
+          const isRetryable = e instanceof ApiError && e.retryable
 
-      const item: RequestItem = {
-        id,
-        seq,
-        prompt,
-        status: 'queued',
-        retryCount: 0,
-        images: [],
-        requestedCount: params?.n ?? 1,
-        error: null,
-        createdAt: Date.now(),
-        workspaceId,
-        params,
-      }
+          set((s) => ({
+            requests: s.requests.map((r) =>
+              r.id === id
+                ? { ...r, status: 'failed' as const, error: msg }
+                : r,
+            ),
+          }))
 
-      set((s) => ({
-        requests: [item, ...s.requests],
-        _seqCounter: seq,
-      }))
-
-      processQueue()
-    },
-
-    cancelRequest: (id) => {
-      const req = get().requests.find((r) => r.id === id)
-      if (req?.status !== 'queued') return
-
-      set((s) => ({
-        requests: s.requests.filter((r) => r.id !== id),
-        selectedId: s.selectedId === id ? null : s.selectedId,
-      }))
-    },
-
-    retryRequest: (id) => {
-      const req = get().requests.find((r) => r.id === id)
-      if (!req || req.status !== 'failed') return
-
-      const newId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
-      const seq = get()._seqCounter + 1
-
-      const retried: RequestItem = {
-        id: newId,
-        seq,
-        prompt: req.prompt,
-        status: 'queued',
-        retryCount: 0,
-        images: [],
-        requestedCount: req.params.n ?? 1,
-        error: null,
-        createdAt: Date.now(),
-        workspaceId: req.workspaceId,
-        params: req.params,
+          if (!isRetryable) processQueue()
+        }
       }
 
-      set((s) => ({
-        requests: [retried, ...s.requests.filter((r) => r.id !== id)],
-        _seqCounter: seq,
-        selectedId: s.selectedId === id ? null : s.selectedId,
-      }))
+      return {
+        requests: [],
+        selectedId: null,
+        _seqCounter: 0,
 
-      processQueue()
+        addRequest: (prompt, workspaceId, params = {}) => {
+          const id = `req_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+          const seq = get()._seqCounter + 1
+
+          const item: RequestItem = {
+            id,
+            seq,
+            prompt,
+            status: 'queued',
+            retryCount: 0,
+            images: [],
+            requestedCount: params?.n ?? 1,
+            error: null,
+            createdAt: Date.now(),
+            workspaceId,
+            params,
+            jobId: null,
+          }
+
+          set((s) => ({
+            requests: [item, ...s.requests],
+            _seqCounter: seq,
+          }))
+
+          processQueue()
+        },
+
+        cancelRequest: (id) => {
+          const req = get().requests.find((r) => r.id === id)
+          if (req?.status !== 'queued') return
+
+          set((s) => ({
+            requests: s.requests.filter((r) => r.id !== id),
+            selectedId: s.selectedId === id ? null : s.selectedId,
+          }))
+        },
+
+        retryRequest: (id) => {
+          const req = get().requests.find((r) => r.id === id)
+          if (!req || req.status !== 'failed') return
+
+          const newId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+          const seq = get()._seqCounter + 1
+
+          const retried: RequestItem = {
+            id: newId,
+            seq,
+            prompt: req.prompt,
+            status: 'queued',
+            retryCount: 0,
+            images: [],
+            requestedCount: req.params.n ?? 1,
+            error: null,
+            createdAt: Date.now(),
+            workspaceId: req.workspaceId,
+            params: req.params,
+            jobId: null,
+          }
+
+          set((s) => ({
+            requests: [retried, ...s.requests.filter((r) => r.id !== id)],
+            _seqCounter: seq,
+            selectedId: s.selectedId === id ? null : s.selectedId,
+          }))
+
+          processQueue()
+        },
+
+        selectRequest: (id) => set({ selectedId: id }),
+
+        dismissRequest: (id) => {
+          set((s) => ({
+            requests: s.requests.filter((r) => r.id !== id),
+            selectedId: s.selectedId === id ? null : s.selectedId,
+          }))
+        },
+      }
     },
-
-    selectRequest: (id) => set({ selectedId: id }),
-
-    dismissRequest: (id) => {
-      set((s) => ({
-        requests: s.requests.filter((r) => r.id !== id),
-        selectedId: s.selectedId === id ? null : s.selectedId,
-      }))
-    },
-  }
-},
     {
       name: 'supporduck-requests',
       partialize: (state) => ({
@@ -226,19 +290,103 @@ export const useRequestStore = create<RequestState>()(
       }),
       onRehydrateStorage: () => (state) => {
         if (!state) return
-        // Mark any in-progress or queued requests as failed on reload
-        // because the underlying HTTP connections are gone
-        const hadActive = state.requests.some(
-          (r) => r.status === 'generating' || r.status === 'queued',
+        // If there are generating requests with jobIds, resume polling
+        const hasActive = state.requests.some(
+          (r) => r.status === 'generating' && r.jobId,
         )
-        if (hadActive) {
-          useRequestStore.setState({
-            requests: state.requests.map((r) =>
-              r.status === 'generating' || r.status === 'queued'
-                ? { ...r, status: 'failed' as const, error: 'Interrupted by page reload' }
-                : r,
-            ),
-          })
+        if (hasActive) {
+          // Defer polling start to next tick so the store is fully initialized
+          setTimeout(() => {
+            pollingActive = false
+            // Trigger polling by calling a no-op setState
+            useRequestStore.setState({})
+            // The polling loop will start via processQueue or startPolling
+            const { requests } = useRequestStore.getState()
+            const activeJobs = requests.filter(
+              (r) => r.status === 'generating' && r.jobId,
+            )
+            if (activeJobs.length > 0) {
+              pollingActive = true
+              // Start the poll loop directly
+              ;(async () => {
+                while (true) {
+                  const { requests: currentRequests } = useRequestStore.getState()
+                  const active = currentRequests.filter(
+                    (r) => r.status === 'generating' && r.jobId,
+                  )
+
+                  if (active.length === 0) {
+                    pollingActive = false
+                    return
+                  }
+
+                  try {
+                    const jobIds = active.map((r) => r.jobId!)
+                    const response = await apiPollJobs(jobIds)
+
+                    for (const req of active) {
+                      const job = response.jobs[req.jobId!]
+                      if (!job) {
+                        // Job expired on server
+                        useRequestStore.setState((s) => ({
+                          requests: s.requests.map((r) =>
+                            r.id === req.id
+                              ? { ...r, status: 'failed' as const, error: 'Job expired on server', jobId: null }
+                              : r,
+                          ),
+                        }))
+                        continue
+                      }
+
+                      if (job.status === 'completed') {
+                        useRequestStore.setState((s) => ({
+                          requests: s.requests.map((r) =>
+                            r.id === req.id
+                              ? {
+                                  ...r,
+                                  status: 'completed' as const,
+                                  images: job.images ?? [],
+                                  requestedCount: job.requestedCount ?? 1,
+                                }
+                              : r,
+                          ),
+                          selectedId: s.selectedId ?? req.id,
+                        }))
+                      } else if (job.status === 'failed') {
+                        useRequestStore.setState((s) => ({
+                          requests: s.requests.map((r) =>
+                            r.id === req.id
+                              ? { ...r, status: 'failed' as const, error: job.error ?? 'Generation failed', jobId: null }
+                              : r,
+                          ),
+                        }))
+                      }
+                    }
+                  } catch {
+                    // Poll error, will retry
+                  }
+
+                  await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
+                }
+              })()
+            }
+          }, 100)
+        }
+
+        // Mark queued requests (no jobId) as failed — they can't be resumed
+        const hasOrphanedQueued = state.requests.some(
+          (r) => r.status === 'queued',
+        )
+        if (hasOrphanedQueued) {
+          setTimeout(() => {
+            useRequestStore.setState((s) => ({
+              requests: s.requests.map((r) =>
+                r.status === 'queued'
+                  ? { ...r, status: 'failed' as const, error: 'Interrupted by page reload' }
+                  : r,
+              ),
+            }))
+          }, 100)
         }
       },
     },
