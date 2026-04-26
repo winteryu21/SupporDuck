@@ -57,14 +57,14 @@ export function classifyError(raw: string): ClassifiedError {
 
   // Moderation
   if (msg.includes('moderation_blocked') || msg.includes('moderation refused') || msg.includes('content_policy')) {
-    return { code: 'MODERATION_REFUSED', status: 422, retryable: true, message: 'Content blocked by moderation. Retrying...' }
+    return { code: 'MODERATION_REFUSED', status: 422, retryable: true, message: 'Content blocked by moderation.' }
   }
 
   // Safety refusal (output filter) — includes OpenAI's masked "server_error"
   // which appears in SSE streams when content triggers safety systems
   if (msg.includes('safety') || msg.includes('output filter') || msg.includes('refused')
       || (msg.includes('server_error') && msg.includes('stream error'))) {
-    return { code: 'SAFETY_REFUSAL', status: 422, retryable: true, message: 'Likely blocked by safety filter. Retrying...' }
+    return { code: 'SAFETY_REFUSAL', status: 422, retryable: true, message: 'Likely blocked by safety filter.' }
   }
 
   // Auth - token expired
@@ -79,7 +79,7 @@ export function classifyError(raw: string): ClassifiedError {
 
   // Network failures
   if (msg.includes('econnrefused') || msg.includes('econnreset') || msg.includes('etimedout') || msg.includes('network error') || msg.includes('fetch failed')) {
-    return { code: 'NETWORK_FAILED', status: 503, retryable: true, message: 'Network error. Retrying...' }
+    return { code: 'NETWORK_FAILED', status: 503, retryable: true, message: 'Network error.' }
   }
 
   // OAuth proxy not running
@@ -94,7 +94,7 @@ export function classifyError(raw: string): ClassifiedError {
 
   // Upstream server error (5xx — genuine server failures)
   if (/\b5\d{2}\b/.test(msg) && !msg.includes('port')) {
-    return { code: 'UPSTREAM_5XX', status: 502, retryable: true, message: 'OpenAI server error. Retrying...' }
+    return { code: 'UPSTREAM_5XX', status: 502, retryable: true, message: 'OpenAI server error.' }
   }
 
   // Unknown — prefer extracted JSON message over raw text

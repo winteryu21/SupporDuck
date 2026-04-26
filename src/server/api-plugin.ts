@@ -106,6 +106,8 @@ export function apiPlugin(): Plugin {
             }
           }
 
+          const failedCount = results.filter((r) => r.status === 'rejected' || (r.status === 'fulfilled' && !r.value.b64)).length
+
           if (images.length === 0) {
             const firstError = results.find((r) => r.status === 'rejected')
             const errMsg = firstError && firstError.status === 'rejected'
@@ -118,7 +120,11 @@ export function apiPlugin(): Plugin {
           }
 
           const elapsed = ((Date.now() - startTime) / 1000).toFixed(1)
-          console.log(`[gen] ✓ ${images.length} image(s) saved (${elapsed}s)`)
+          if (failedCount > 0) {
+            console.log(`[gen] ✓ ${images.length}/${count} image(s) saved, ${failedCount} failed (${elapsed}s)`)
+          } else {
+            console.log(`[gen] ✓ ${images.length} image(s) saved (${elapsed}s)`)
+          }
           json(res, 200, { images, count: images.length })
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err)
