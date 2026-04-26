@@ -1,11 +1,13 @@
-type ErrorCode =
+export type ErrorCode =
+  | 'RATE_LIMITED'
+  | 'USAGE_LIMIT'
   | 'MODERATION_REFUSED'
+  | 'SAFETY_REFUSAL'
   | 'AUTH_CHATGPT_EXPIRED'
   | 'AUTH_API_KEY_INVALID'
   | 'NETWORK_FAILED'
   | 'OAUTH_UNAVAILABLE'
   | 'UPSTREAM_5XX'
-  | 'SAFETY_REFUSAL'
   | 'UNKNOWN'
 
 type ClassifiedError = {
@@ -15,30 +17,79 @@ type ClassifiedError = {
 }
 
 /**
+ * Try to extract a meaningful message from JSON embedded in the raw error string.
+ * e.g. `OAuth proxy returned 429: {"error":{"type":"usage_limit_reached","message":"..."}}`
+ */
+function extractJsonMessage(raw: string): string | null {
+  const jsonStart = raw.indexOf('{')
+  if (jsonStart === -1) return null
+
+  try {
+    const parsed = JSON.parse(raw.slice(jsonStart))
+    // OpenAI error shape: { error: { type, message } }
+    if (parsed?.error?.message) return parsed.error.message as string
+    if (parsed?.error?.type) return parsed.error.type as string
+    if (parsed?.message) return parsed.message as string
+  } catch {
+    // Not valid JSON
+  }
+  return null
+}
+
+/**
  * Classify an error message into a known error category.
  * Used for consistent error responses and client-side handling.
  */
 export function classifyError(raw: string): ClassifiedError {
   const msg = raw.toLowerCase()
+  const jsonMsg = extractJsonMessage(raw)
 
-  if (msg.includes('moderation_blocked') || msg.includes('moderation refused')) {
-    return { code: 'MODERATION_REFUSED', status: 422, message: 'Content was blocked by moderation. Try rephrasing your prompt.' }
+  // Rate limiting (429)
+  if (msg.includes('429') || msg.includes('rate_limit') || msg.includes('rate limit')) {
+    return { code: 'RATE_LIMITED', status: 429, message: 'Rate limited. Please wait a moment and try again.' }
   }
-  if (msg.includes('token is expired') || msg.includes('sign in again')) {
-    return { code: 'AUTH_CHATGPT_EXPIRED', status: 401, message: 'Auth token expired. Run: npx @openai/codex login' }
+
+  // Usage / billing limit
+  if (msg.includes('usage_limit') || msg.includes('billing') || msg.includes('quota') || msg.includes('insufficient_quota')) {
+    return { code: 'USAGE_LIMIT', status: 429, message: jsonMsg ?? 'Usage limit reached. Check your OpenAI plan.' }
   }
-  if (msg.includes('incorrect api key') || msg.includes('invalid authentication')) {
-    return { code: 'AUTH_API_KEY_INVALID', status: 401, message: 'Invalid API key. Check your configuration.' }
+
+  // Moderation
+  if (msg.includes('moderation_blocked') || msg.includes('moderation refused') || msg.includes('content_policy')) {
+    return { code: 'MODERATION_REFUSED', status: 422, message: 'Content blocked by moderation. Try rephrasing.' }
   }
-  if (msg.includes('econnrefused') || msg.includes('econnreset') || msg.includes('network error')) {
+
+  // Safety refusal (output filter)
+  if (msg.includes('safety') || msg.includes('output filter') || msg.includes('refused')) {
+    return { code: 'SAFETY_REFUSAL', status: 422, message: 'Request refused by safety filter. Try a different prompt.' }
+  }
+
+  // Auth - token expired
+  if (msg.includes('token is expired') || msg.includes('sign in again') || msg.includes('unauthorized')) {
+    return { code: 'AUTH_CHATGPT_EXPIRED', status: 401, message: 'Auth expired. Run: npx @openai/codex login' }
+  }
+
+  // Auth - invalid key
+  if (msg.includes('incorrect api key') || msg.includes('invalid authentication') || msg.includes('invalid_api_key')) {
+    return { code: 'AUTH_API_KEY_INVALID', status: 401, message: 'Invalid API key.' }
+  }
+
+  // Network failures
+  if (msg.includes('econnrefused') || msg.includes('econnreset') || msg.includes('etimedout') || msg.includes('network error') || msg.includes('fetch failed')) {
     return { code: 'NETWORK_FAILED', status: 503, message: 'Network error. Check your connection.' }
   }
+
+  // OAuth proxy not running
   if ((msg.includes('oauth') && msg.includes('unavailable')) || msg.includes('not ready')) {
-    return { code: 'OAUTH_UNAVAILABLE', status: 503, message: 'OAuth proxy is not ready. Please wait or restart.' }
-  }
-  if (/5\d{2}/.test(msg)) {
-    return { code: 'UPSTREAM_5XX', status: 502, message: 'OpenAI returned a server error. Try again shortly.' }
+    return { code: 'OAUTH_UNAVAILABLE', status: 503, message: 'OAuth proxy not ready. Please wait or restart.' }
   }
 
-  return { code: 'UNKNOWN', status: 500, message: raw.slice(0, 300) }
+  // Upstream server error (5xx)
+  if (/\b5\d{2}\b/.test(msg) && !msg.includes('port')) {
+    return { code: 'UPSTREAM_5XX', status: 502, message: 'OpenAI server error. Try again shortly.' }
+  }
+
+  // Unknown — use extracted JSON message if available, otherwise truncate
+  const fallback = jsonMsg ?? raw
+  return { code: 'UNKNOWN', status: 500, message: fallback.slice(0, 120) }
 }
