@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { persist } from 'zustand/middleware'
 
 /** Available option values for generation parameters. */
 export const PARAM_OPTIONS = {
@@ -84,11 +85,23 @@ const DEFAULTS: Omit<ParamState, 'setParam' | 'resetAll'> = {
 
 /**
  * Stores generation parameter selections.
- * Values persist for the session and apply to all new requests.
+ * Persisted to localStorage so settings survive page reloads.
  */
-export const useParamStore = create<ParamState>((set) => ({
-  ...DEFAULTS,
+export const useParamStore = create<ParamState>()(
+  persist(
+    (set) => ({
+      ...DEFAULTS,
 
-  setParam: (key, value) => set({ [key]: value }),
-  resetAll: () => set(DEFAULTS),
-}))
+      setParam: (key, value) => set({ [key]: value }),
+      resetAll: () => set(DEFAULTS),
+    }),
+    {
+      name: 'supporduck-params',
+      partialize: (state) => {
+        // Persist only data fields, not functions
+        const { setParam: _s, resetAll: _r, ...data } = state
+        return data
+      },
+    },
+  ),
+)
