@@ -39,7 +39,6 @@ export function Sidebar() {
       ...(needsCompression && { outputCompression: params.outputCompression }),
       n: params.n,
     })
-    setPrompt('')
   }
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {

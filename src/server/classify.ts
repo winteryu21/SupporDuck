@@ -90,8 +90,8 @@ export function classifyError(raw: string): ClassifiedError {
     return { code: 'BAD_REQUEST', status: 400, retryable: false, message: jsonMsg ?? 'Invalid request parameters.' }
   }
 
-  // Upstream server error (5xx)
-  if (/\b5\d{2}\b/.test(msg) && !msg.includes('port')) {
+  // Upstream server error (5xx or server_error from SSE stream)
+  if (/\b5\d{2}\b/.test(msg) && !msg.includes('port') || msg.includes('server_error')) {
     return { code: 'UPSTREAM_5XX', status: 502, retryable: true, message: 'OpenAI server error. Retrying...' }
   }
 
