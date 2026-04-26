@@ -5,7 +5,7 @@ import { apiPlugin } from './src/server/api-plugin.ts'
 export default defineConfig({
   plugins: [react(), apiPlugin()],
   server: {
-    port: 5173,
+    port: 5180,
   },
   build: {
     outDir: 'dist',
