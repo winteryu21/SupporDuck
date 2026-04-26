@@ -58,84 +58,105 @@ let pollingActive = false
 export const useRequestStore = create<RequestState>()(
   persist(
     (set, get) => {
-      /** Start the polling loop if not already running. */
-      function startPolling() {
+      /** Ensure the polling loop is running. Safe to call multiple times. */
+      function ensurePolling() {
         if (pollingActive) return
         pollingActive = true
         pollLoop()
       }
 
-      /** Polling loop — checks server for active job statuses. */
+      /**
+       * Polling loop — runs as long as there are jobs to track or queue to drain.
+       * Exits only when there are zero generating jobs AND zero queued items.
+       */
       async function pollLoop() {
         while (true) {
+          // Always drain the queue first
+          processQueue()
+
           const { requests } = get()
           const activeJobs = requests.filter(
             (r) => r.status === 'generating' && r.jobId,
           )
+          const hasQueued = requests.some((r) => r.status === 'queued')
+          const hasPending = requests.some(
+            (r) => r.status === 'generating' && !r.jobId,
+          )
 
-          if (activeJobs.length === 0) {
+          // Nothing left to do → exit
+          if (activeJobs.length === 0 && !hasQueued && !hasPending) {
             pollingActive = false
             return
           }
 
-          try {
-            const jobIds = activeJobs.map((r) => r.jobId!)
-            const response = await apiPollJobs(jobIds)
+          // Poll server for jobs that have a jobId
+          if (activeJobs.length > 0) {
+            try {
+              const jobIds = activeJobs.map((r) => r.jobId!)
+              const response = await apiPollJobs(jobIds)
 
-            for (const req of activeJobs) {
-              const job = response.jobs[req.jobId!]
-              if (!job) continue
+              for (const req of activeJobs) {
+                const job = response.jobs[req.jobId!]
 
-              if (job.status === 'completed') {
-                set((s) => ({
-                  requests: s.requests.map((r) =>
-                    r.id === req.id
-                      ? {
-                          ...r,
-                          status: 'completed' as const,
-                          images: job.images ?? [],
-                          requestedCount: job.requestedCount ?? job.images?.length ?? 1,
-                        }
-                      : r,
-                  ),
-                  selectedId: s.selectedId ?? req.id,
-                }))
-                processQueue()
-              } else if (job.status === 'failed') {
-                const isRetryable = job.retryable
-                const currentRetry = req.retryCount
-
-                if (isRetryable && currentRetry < MAX_AUTO_RETRIES) {
-                  // Auto-retry
+                if (!job) {
+                  // Job expired or unknown on server
                   set((s) => ({
                     requests: s.requests.map((r) =>
                       r.id === req.id
-                        ? { ...r, retryCount: currentRetry + 1, status: 'queued' as const, jobId: null }
+                        ? { ...r, status: 'failed' as const, error: 'Job expired on server', jobId: null }
                         : r,
                     ),
                   }))
-                  // Wait before resubmitting
-                  await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS))
-                  processQueue()
-                } else {
-                  // Final failure
-                  const failMessage = isRetryable
-                    ? `${job.error ?? 'Generation failed'} (failed after ${currentRetry + 1} attempts)`
-                    : (job.error ?? 'Generation failed')
-                  set((s) => ({
-                    requests: s.requests.map((r) =>
-                      r.id === req.id
-                        ? { ...r, status: 'failed' as const, error: failMessage, jobId: null }
-                        : r,
-                    ),
-                  }))
-                  processQueue()
+                  continue
                 }
+
+                if (job.status === 'completed') {
+                  set((s) => ({
+                    requests: s.requests.map((r) =>
+                      r.id === req.id
+                        ? {
+                            ...r,
+                            status: 'completed' as const,
+                            images: job.images ?? [],
+                            requestedCount: job.requestedCount ?? job.images?.length ?? 1,
+                          }
+                        : r,
+                    ),
+                    selectedId: s.selectedId ?? req.id,
+                  }))
+                } else if (job.status === 'failed') {
+                  const isRetryable = job.retryable
+                  const currentRetry = req.retryCount
+
+                  if (isRetryable && currentRetry < MAX_AUTO_RETRIES) {
+                    // Auto-retry: move back to queued
+                    set((s) => ({
+                      requests: s.requests.map((r) =>
+                        r.id === req.id
+                          ? { ...r, retryCount: currentRetry + 1, status: 'queued' as const, jobId: null }
+                          : r,
+                      ),
+                    }))
+                    await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS))
+                  } else {
+                    // Final failure
+                    const failMessage = isRetryable
+                      ? `${job.error ?? 'Generation failed'} (failed after ${currentRetry + 1} attempts)`
+                      : (job.error ?? 'Generation failed')
+                    set((s) => ({
+                      requests: s.requests.map((r) =>
+                        r.id === req.id
+                          ? { ...r, status: 'failed' as const, error: failMessage, jobId: null }
+                          : r,
+                      ),
+                    }))
+                  }
+                }
+                // 'generating' → keep polling
               }
-              // 'generating' → keep polling
+            } catch {
+              // Poll failed — will retry on next iteration
             }
-          } catch {
-            // Poll failed — will retry on next iteration
           }
 
           await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
@@ -174,17 +195,16 @@ export const useRequestStore = create<RequestState>()(
             ...request.params,
           })
 
-          // Store the server job ID and start polling
+          // Store the server job ID — polling loop will pick it up
           set((s) => ({
             requests: s.requests.map((r) =>
               r.id === id ? { ...r, jobId: result.jobId } : r,
             ),
           }))
 
-          startPolling()
+          ensurePolling()
         } catch (e) {
           const msg = e instanceof Error ? e.message : 'Submission failed'
-          const isRetryable = e instanceof ApiError && e.retryable
 
           set((s) => ({
             requests: s.requests.map((r) =>
@@ -194,7 +214,8 @@ export const useRequestStore = create<RequestState>()(
             ),
           }))
 
-          if (!isRetryable) processQueue()
+          // Always try to process remaining queue after a failure
+          ensurePolling()
         }
       }
 
@@ -228,6 +249,7 @@ export const useRequestStore = create<RequestState>()(
           }))
 
           processQueue()
+          ensurePolling()
         },
 
         cancelRequest: (id) => {
@@ -269,6 +291,7 @@ export const useRequestStore = create<RequestState>()(
           }))
 
           processQueue()
+          ensurePolling()
         },
 
         selectRequest: (id) => set({ selectedId: id }),
@@ -290,95 +313,13 @@ export const useRequestStore = create<RequestState>()(
       }),
       onRehydrateStorage: () => (state) => {
         if (!state) return
-        // If there are generating requests with jobIds, resume polling
-        const hasActive = state.requests.some(
-          (r) => r.status === 'generating' && r.jobId,
-        )
-        if (hasActive) {
-          // Defer polling start to next tick so the store is fully initialized
-          setTimeout(() => {
-            pollingActive = false
-            // Trigger polling by calling a no-op setState
-            useRequestStore.setState({})
-            // The polling loop will start via processQueue or startPolling
-            const { requests } = useRequestStore.getState()
-            const activeJobs = requests.filter(
-              (r) => r.status === 'generating' && r.jobId,
-            )
-            if (activeJobs.length > 0) {
-              pollingActive = true
-              // Start the poll loop directly
-              ;(async () => {
-                while (true) {
-                  const { requests: currentRequests } = useRequestStore.getState()
-                  const active = currentRequests.filter(
-                    (r) => r.status === 'generating' && r.jobId,
-                  )
 
-                  if (active.length === 0) {
-                    pollingActive = false
-                    return
-                  }
+        setTimeout(() => {
+          const { requests } = useRequestStore.getState()
 
-                  try {
-                    const jobIds = active.map((r) => r.jobId!)
-                    const response = await apiPollJobs(jobIds)
-
-                    for (const req of active) {
-                      const job = response.jobs[req.jobId!]
-                      if (!job) {
-                        // Job expired on server
-                        useRequestStore.setState((s) => ({
-                          requests: s.requests.map((r) =>
-                            r.id === req.id
-                              ? { ...r, status: 'failed' as const, error: 'Job expired on server', jobId: null }
-                              : r,
-                          ),
-                        }))
-                        continue
-                      }
-
-                      if (job.status === 'completed') {
-                        useRequestStore.setState((s) => ({
-                          requests: s.requests.map((r) =>
-                            r.id === req.id
-                              ? {
-                                  ...r,
-                                  status: 'completed' as const,
-                                  images: job.images ?? [],
-                                  requestedCount: job.requestedCount ?? 1,
-                                }
-                              : r,
-                          ),
-                          selectedId: s.selectedId ?? req.id,
-                        }))
-                      } else if (job.status === 'failed') {
-                        useRequestStore.setState((s) => ({
-                          requests: s.requests.map((r) =>
-                            r.id === req.id
-                              ? { ...r, status: 'failed' as const, error: job.error ?? 'Generation failed', jobId: null }
-                              : r,
-                          ),
-                        }))
-                      }
-                    }
-                  } catch {
-                    // Poll error, will retry
-                  }
-
-                  await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
-                }
-              })()
-            }
-          }, 100)
-        }
-
-        // Mark queued requests (no jobId) as failed — they can't be resumed
-        const hasOrphanedQueued = state.requests.some(
-          (r) => r.status === 'queued',
-        )
-        if (hasOrphanedQueued) {
-          setTimeout(() => {
+          // Mark orphaned queued requests (no jobId, can't resume) as failed
+          const hasOrphans = requests.some((r) => r.status === 'queued')
+          if (hasOrphans) {
             useRequestStore.setState((s) => ({
               requests: s.requests.map((r) =>
                 r.status === 'queued'
@@ -386,8 +327,71 @@ export const useRequestStore = create<RequestState>()(
                   : r,
               ),
             }))
-          }, 100)
-        }
+          }
+
+          // Resume polling for generating requests that have jobIds
+          const hasActive = requests.some(
+            (r) => r.status === 'generating' && r.jobId,
+          )
+          if (hasActive) {
+            pollingActive = false
+            // Reuse the same pollLoop — it handles everything
+            pollingActive = true
+            ;(async () => {
+              while (true) {
+                const { requests: curr } = useRequestStore.getState()
+                const active = curr.filter(
+                  (r) => r.status === 'generating' && r.jobId,
+                )
+
+                if (active.length === 0) {
+                  pollingActive = false
+                  return
+                }
+
+                try {
+                  const response = await apiPollJobs(active.map((r) => r.jobId!))
+
+                  for (const req of active) {
+                    const job = response.jobs[req.jobId!]
+                    if (!job) {
+                      useRequestStore.setState((s) => ({
+                        requests: s.requests.map((r) =>
+                          r.id === req.id
+                            ? { ...r, status: 'failed' as const, error: 'Job expired on server', jobId: null }
+                            : r,
+                        ),
+                      }))
+                      continue
+                    }
+                    if (job.status === 'completed') {
+                      useRequestStore.setState((s) => ({
+                        requests: s.requests.map((r) =>
+                          r.id === req.id
+                            ? { ...r, status: 'completed' as const, images: job.images ?? [], requestedCount: job.requestedCount ?? 1 }
+                            : r,
+                        ),
+                        selectedId: s.selectedId ?? req.id,
+                      }))
+                    } else if (job.status === 'failed') {
+                      useRequestStore.setState((s) => ({
+                        requests: s.requests.map((r) =>
+                          r.id === req.id
+                            ? { ...r, status: 'failed' as const, error: job.error ?? 'Generation failed', jobId: null }
+                            : r,
+                        ),
+                      }))
+                    }
+                  }
+                } catch {
+                  // retry next iteration
+                }
+
+                await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
+              }
+            })()
+          }
+        }, 100)
       },
     },
   ),
