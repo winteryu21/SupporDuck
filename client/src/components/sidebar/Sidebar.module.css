@@ -181,8 +181,18 @@
               background-color var(--duration-fast) var(--ease-out);
 }
 
-.stopServerBtn:hover {
+.stopServerBtn:hover:not(:disabled) {
   color: var(--error);
   border-color: var(--error);
   background-color: rgba(239, 68, 68, 0.08);
+}
+
+.stopServerBtn:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.stopServerStopped {
+  color: var(--success) !important;
+  border-color: var(--success) !important;
 }

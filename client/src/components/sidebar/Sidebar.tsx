@@ -18,6 +18,7 @@ export function Sidebar() {
   const activeId = useWorkspaceStore((s) => s.activeId)
   const params = useParamStore()
   const [prompt, setPrompt] = useState('')
+  const [serverStatus, setServerStatus] = useState<'idle' | 'stopping' | 'stopped'>('idle')
 
   const handleSubmit = () => {
     if (!prompt.trim()) return
@@ -104,15 +105,20 @@ export function Sidebar() {
           ☾
         </button>
         <button
-          className={styles.stopServerBtn}
+          className={`${styles.stopServerBtn} ${serverStatus === 'stopped' ? styles.stopServerStopped : ''}`}
           type="button"
+          disabled={serverStatus !== 'idle'}
           onClick={async () => {
             if (!confirm('Stop the server and clean up all ports?')) return
+            setServerStatus('stopping')
             await apiShutdownServer()
+            setServerStatus('stopped')
           }}
           title="Stop server & clean up ports"
         >
-          ⏻ Stop Server
+          {serverStatus === 'idle' && '⏻ Stop Server'}
+          {serverStatus === 'stopping' && '⏳ Stopping...'}
+          {serverStatus === 'stopped' && '✓ Server Stopped'}
         </button>
       </div>
     </div>
