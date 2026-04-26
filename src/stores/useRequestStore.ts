@@ -57,6 +57,7 @@ function ensurePolling() {
 
 /** Main polling loop. */
 async function pollLoop() {
+  console.log('[poll] Loop started')
   while (true) {
     drainQueue()
 
@@ -66,6 +67,7 @@ async function pollLoop() {
     const hasPending = requests.some((r) => r.status === 'generating' && !r.jobId)
 
     if (withJob.length === 0 && !hasQueued && !hasPending) {
+      console.log('[poll] Loop exiting — nothing to track')
       pollingActive = false
       return
     }
@@ -76,6 +78,7 @@ async function pollLoop() {
         for (const req of withJob) {
           const job = res.jobs[req.jobId!]
           if (!job) {
+            console.log(`[poll] ${req.id}: job not found on server → failed`)
             setStore((s) => ({
               requests: s.requests.map((r) =>
                 r.id === req.id ? { ...r, status: 'failed' as const, error: 'Job expired on server', jobId: null } : r),
@@ -83,6 +86,7 @@ async function pollLoop() {
             continue
           }
           if (job.status === 'completed') {
+            console.log(`[poll] ${req.id}: completed (${job.images?.length ?? 0} images)`)
             setStore((s) => ({
               requests: s.requests.map((r) =>
                 r.id === req.id
@@ -91,10 +95,13 @@ async function pollLoop() {
               selectedId: s.selectedId ?? req.id,
             }))
           } else if (job.status === 'failed') {
-            handleJobFailure(req, job.error ?? 'Generation failed', job.retryable)
+            console.log(`[poll] ${req.id}: failed (retryable=${job.retryable}, retry=${req.retryCount})`)
+            await handleJobFailure(req, job.error ?? 'Generation failed', job.retryable)
           }
         }
-      } catch { /* retry next tick */ }
+      } catch (e) {
+        console.log('[poll] Poll error:', e)
+      }
     }
 
     await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS))
