@@ -1,7 +1,9 @@
 import { CollapsibleSection } from './CollapsibleSection.tsx'
 import { WorkspaceSelector } from './WorkspaceSelector.tsx'
 import { RequestList } from './RequestList.tsx'
+import { ParamPanel } from './ParamPanel.tsx'
 import { useRequestStore } from '../../stores/useRequestStore.ts'
+import { useParamStore } from '../../stores/useParamStore.ts'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
 import { useState } from 'react'
 import styles from './Sidebar.module.css'
@@ -13,11 +15,20 @@ import styles from './Sidebar.module.css'
 export function Sidebar() {
   const addRequest = useRequestStore((s) => s.addRequest)
   const activeId = useWorkspaceStore((s) => s.activeId)
+  const params = useParamStore()
   const [prompt, setPrompt] = useState('')
 
   const handleSubmit = () => {
     if (!prompt.trim()) return
-    addRequest(prompt.trim(), activeId)
+    addRequest(prompt.trim(), activeId, {
+      quality: params.quality,
+      size: params.size,
+      moderation: params.moderation,
+      mode: params.mode,
+      background: params.background,
+      outputCompression: params.outputCompression,
+      n: params.n,
+    })
     setPrompt('')
   }
 
@@ -76,9 +87,7 @@ export function Sidebar() {
         </CollapsibleSection>
 
         <CollapsibleSection title="Parameters">
-          <div className={styles.paramPlaceholder}>
-            <p className={styles.paramLabel}>Parameters will be configured here</p>
-          </div>
+          <ParamPanel />
         </CollapsibleSection>
 
         <CollapsibleSection title="History">

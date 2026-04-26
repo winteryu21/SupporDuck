@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { apiGenerate, ApiError, type GeneratedImage } from '../api/client.ts'
+import { apiGenerate, ApiError, type GeneratedImage, type GenerateRequest } from '../api/client.ts'
 
 /** Maximum number of concurrent generation requests. */
 const MAX_CONCURRENT = 3
@@ -12,6 +12,8 @@ const RETRY_DELAY_MS = 2000
 
 export type RequestStatus = 'queued' | 'generating' | 'completed' | 'failed'
 
+export type GenerateParams = Omit<GenerateRequest, 'prompt' | 'workspaceId'>
+
 export type RequestItem = {
   id: string
   seq: number
@@ -22,6 +24,7 @@ export type RequestItem = {
   error: string | null
   createdAt: number
   workspaceId: string | null
+  params: GenerateParams
 }
 
 type RequestState = {
@@ -29,7 +32,7 @@ type RequestState = {
   selectedId: string | null
   _seqCounter: number
 
-  addRequest: (prompt: string, workspaceId: string | null) => void
+  addRequest: (prompt: string, workspaceId: string | null, params?: GenerateParams) => void
   cancelRequest: (id: string) => void
   retryRequest: (id: string) => void
   selectRequest: (id: string | null) => void
@@ -70,6 +73,7 @@ export const useRequestStore = create<RequestState>((set, get) => {
       const result = await apiGenerate({
         prompt: request.prompt,
         workspaceId: request.workspaceId,
+        ...request.params,
       })
 
       set((s) => ({
@@ -127,7 +131,7 @@ export const useRequestStore = create<RequestState>((set, get) => {
     selectedId: null,
     _seqCounter: 0,
 
-    addRequest: (prompt, workspaceId) => {
+    addRequest: (prompt, workspaceId, params = {}) => {
       const id = `req_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
       const seq = get()._seqCounter + 1
 
@@ -141,6 +145,7 @@ export const useRequestStore = create<RequestState>((set, get) => {
         error: null,
         createdAt: Date.now(),
         workspaceId,
+        params,
       }
 
       set((s) => ({
@@ -173,11 +178,12 @@ export const useRequestStore = create<RequestState>((set, get) => {
         seq,
         prompt: req.prompt,
         status: 'queued',
-        retryCount: 0, // Manual retry resets count
+        retryCount: 0,
         images: [],
         error: null,
         createdAt: Date.now(),
         workspaceId: req.workspaceId,
+        params: req.params,
       }
 
       set((s) => ({
