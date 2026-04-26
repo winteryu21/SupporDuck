@@ -1,0 +1,154 @@
+import type { IncomingMessage, ServerResponse } from 'http'
+import type { Plugin } from 'vite'
+import { generateImage } from './image-gen.ts'
+import { saveGeneratedImage, loadHistory, getImagePath } from './file-storage.ts'
+import { classifyError } from './classify.ts'
+import { startOAuthProxy } from './oauth-proxy.ts'
+import { OAUTH_PROXY_PORT } from './constants.ts'
+import { existsSync, createReadStream } from 'fs'
+
+/** Read the JSON body from an incoming request. */
+async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    req.on('data', (chunk: Buffer) => chunks.push(chunk))
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString()))
+      } catch {
+        resolve({})
+      }
+    })
+    req.on('error', reject)
+  })
+}
+
+/** Send a JSON response. */
+function json(res: ServerResponse, status: number, data: unknown): void {
+  res.writeHead(status, { 'Content-Type': 'application/json' })
+  res.end(JSON.stringify(data))
+}
+
+/**
+ * Vite plugin that serves the SupporDuck API.
+ * Replaces the standalone Express server.
+ */
+export function apiPlugin(): Plugin {
+  return {
+    name: 'supporduck-api',
+
+    configureServer(server) {
+      // Start OAuth proxy when Vite dev server starts
+      startOAuthProxy(OAUTH_PROXY_PORT)
+
+      // POST /api/generate
+      server.middlewares.use('/api/generate', async (req: IncomingMessage, res: ServerResponse, next) => {
+        if (req.method !== 'POST') return next()
+
+        try {
+          const body = await readBody(req)
+          const {
+            prompt, quality, size, moderation, model, mode,
+            references, background, outputCompression, n, workspaceId,
+          } = body as Record<string, unknown>
+
+          if (!prompt) {
+            json(res, 400, { error: 'Prompt is required' })
+            return
+          }
+
+          const count = Math.min(Math.max(parseInt(String(n)) || 1, 1), 8)
+
+          const results = await Promise.allSettled(
+            Array.from({ length: count }, () =>
+              generateImage({
+                prompt: prompt as string,
+                quality: quality as string,
+                size: size as string,
+                moderation: moderation as string,
+                model: model as string,
+                mode: mode as 'auto' | 'direct',
+                references: references as string[],
+                background: background as string,
+                outputCompression: outputCompression as number,
+              }),
+            ),
+          )
+
+          const images = []
+          for (const r of results) {
+            if (r.status === 'fulfilled' && r.value.b64) {
+              const saved = await saveGeneratedImage(r.value.b64, {
+                prompt: prompt as string,
+                quality: (quality as string) ?? 'medium',
+                size: (size as string) ?? '1024x1024',
+                model: (model as string) ?? 'gpt-5.4-mini',
+                revisedPrompt: r.value.revisedPrompt,
+                workspaceId: (workspaceId as string) ?? null,
+              })
+              images.push({
+                image: `data:image/png;base64,${r.value.b64}`,
+                filename: saved.filename,
+                revisedPrompt: r.value.revisedPrompt,
+                usage: r.value.usage,
+              })
+            }
+          }
+
+          if (images.length === 0) {
+            const firstError = results.find((r) => r.status === 'rejected')
+            const errMsg = firstError && firstError.status === 'rejected'
+              ? (firstError.reason as Error).message
+              : 'All generation attempts failed (output filter)'
+            const classified = classifyError(errMsg)
+            json(res, classified.status, { error: classified.message, code: classified.code, retryable: classified.retryable })
+            return
+          }
+
+          json(res, 200, { images, count: images.length })
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          const classified = classifyError(msg)
+          json(res, classified.status, { error: classified.message, code: classified.code, retryable: classified.retryable })
+        }
+      })
+
+      // GET /api/history
+      server.middlewares.use('/api/history', async (req: IncomingMessage, res: ServerResponse, next) => {
+        if (req.method !== 'GET') return next()
+
+        const url = new URL(req.url ?? '/', `http://${req.headers.host}`)
+
+        // /api/history/image?workspaceId=...&filename=...
+        if (url.pathname === '/api/history/image') {
+          const workspaceId = url.searchParams.get('workspaceId') || null
+          const filename = url.searchParams.get('filename')
+
+          if (!filename) {
+            json(res, 400, { error: 'filename is required' })
+            return
+          }
+
+          const filepath = getImagePath(workspaceId, filename)
+          if (!existsSync(filepath)) {
+            json(res, 404, { error: 'Image not found' })
+            return
+          }
+
+          res.writeHead(200)
+          createReadStream(filepath).pipe(res)
+          return
+        }
+
+        // /api/history?workspaceId=...
+        try {
+          const workspaceId = url.searchParams.get('workspaceId') || null
+          const entries = await loadHistory(workspaceId)
+          json(res, 200, { entries })
+        } catch {
+          json(res, 500, { error: 'Failed to load history' })
+        }
+      })
+    },
+  }
+}

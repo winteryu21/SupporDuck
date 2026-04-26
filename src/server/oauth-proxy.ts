@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'child_process'
-import { OAUTH_PROXY_PORT } from '../constants.ts'
+import { OAUTH_PROXY_PORT } from './constants.ts'
 
 let proxyProcess: ChildProcess | null = null
 let isReady = false

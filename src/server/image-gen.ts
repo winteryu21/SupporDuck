@@ -1,10 +1,10 @@
-import { OAUTH_PROXY_URL, DEFAULT_MODEL } from '../constants.ts'
+import { OAUTH_PROXY_URL, DEFAULT_MODEL } from './constants.ts'
 import {
   GENERATE_DEVELOPER_PROMPT,
   RESEARCH_SUFFIX,
   AUTO_PROMPT_FIDELITY_SUFFIX,
   DIRECT_PROMPT_FIDELITY_SUFFIX,
-} from '../prompts/index.ts'
+} from './prompts.ts'
 import { readImageStream, type StreamResult } from './stream-parser.ts'
 
 export type GenerateParams = {
