@@ -125,9 +125,8 @@ export function RequestList({ filter }: RequestListProps) {
                   className={styles.actionBtn}
                   onClick={(e) => { e.stopPropagation(); cancelRequest(req.id) }}
                   type="button"
-                  aria-label="Cancel"
-                  title={req.retryCancelled ? 'Cancelling after current attempt...' : 'Cancel'}
-                  disabled={req.retryCancelled}
+                  aria-label={req.retryCancelled ? 'Resume retries' : 'Cancel'}
+                  title={req.retryCancelled ? 'Click to resume retries' : 'Cancel retries'}
                 >
                   {req.retryCancelled ? '⏳' : '✕'}
                 </button>

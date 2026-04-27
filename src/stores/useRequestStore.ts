@@ -402,6 +402,14 @@ export const useRequestStore = create<RequestState>()(
         setTimeout(() => {
           const { requests } = useRequestStore.getState()
 
+          // Clear transient retryCancelled flag on all items
+          if (requests.some((r) => r.retryCancelled)) {
+            useRequestStore.setState((s) => ({
+              requests: s.requests.map((r) =>
+                r.retryCancelled ? { ...r, retryCancelled: false } : r),
+            }))
+          }
+
           // Fix non-resumable items (no server-side state to reconnect to)
           const needsFix = requests.some(
             (r) => r.status === 'queued' || r.status === 'submitting' || (r.status === 'generating' && !r.jobId),
