@@ -53,16 +53,30 @@ type RequestListProps = {
 export function RequestList({ filter }: RequestListProps) {
   const {
     requests,
-    selectedId,
+    galleryView,
     cancelRequest,
     retryRequest,
-    selectRequest,
+    setGalleryView,
     dismissRequest,
   } = useRequestStore()
 
   const filtered = filter === 'active'
     ? requests.filter((r) => r.status === 'queued' || r.status === 'submitting' || r.status === 'generating')
     : requests.filter((r) => r.status === 'completed' || r.status === 'failed')
+
+  /** Click a completed request → select its first image in the gallery. */
+  const handleCompletedClick = (req: RequestItem) => {
+    if (req.status !== 'completed' || req.images.length === 0) return
+    const img = req.images[0]
+    setGalleryView({
+      filename: img.filename,
+      workspaceId: req.workspaceId,
+      prompt: req.prompt,
+      revisedPrompt: img.revisedPrompt || null,
+      createdAt: req.createdAt,
+      params: req.params,
+    })
+  }
 
   if (filtered.length === 0) {
     return (
@@ -78,14 +92,15 @@ export function RequestList({ filter }: RequestListProps) {
     <div className={styles.list}>
       {filtered.map((req) => {
         const status = getStatusInfo(req)
-        const isSelected = selectedId === req.id
+        const isSelected = galleryView != null && req.status === 'completed' &&
+          req.images.some((img) => img.filename === galleryView.filename)
         const isClickable = req.status === 'completed'
 
         return (
           <div
             key={req.id}
             className={`${styles.item} ${isSelected ? styles.itemSelected : ''} ${isClickable ? styles.itemClickable : ''}`}
-            onClick={isClickable ? () => selectRequest(req.id) : undefined}
+            onClick={isClickable ? () => handleCompletedClick(req) : undefined}
             role={isClickable ? 'button' : undefined}
             tabIndex={isClickable ? 0 : undefined}
           >

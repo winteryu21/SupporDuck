@@ -30,31 +30,14 @@ function modeLabel(mode?: string): string {
 
 /**
  * Right-side canvas area for image preview.
- * Priority: selectedId request > galleryView > placeholder
+ * All images are displayed through galleryView only.
  */
 export function ImageCanvas() {
-  const { requests, selectedId, galleryView, dismissRequest, retryRequest } = useRequestStore()
+  const { galleryView } = useRequestStore()
   const { activeId, workspaces } = useWorkspaceStore()
   const activeWorkspace = workspaces.find((ws) => ws.id === activeId)
 
-  const [imageIndex, setImageIndex] = useState(0)
-
-  // 1. Show selected request's image (from Completed list)
-  const selected = selectedId
-    ? requests.find((r) => r.id === selectedId)
-    : null
-
-  if (selected?.status === 'completed' && selected.images.length > 0) {
-    return <ImageViewer
-      request={selected}
-      imageIndex={imageIndex}
-      setImageIndex={setImageIndex}
-      onDismiss={() => dismissRequest(selected.id)}
-      onRetry={() => retryRequest(selected.id)}
-    />
-  }
-
-  // 2. Show gallery view (from Gallery thumbnails)
+  // Show gallery view (from Gallery thumbnails or Completed click)
   if (galleryView) {
     return <GalleryImageViewer view={galleryView} />
   }
