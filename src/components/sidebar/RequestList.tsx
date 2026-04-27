@@ -119,7 +119,7 @@ export function RequestList({ filter }: RequestListProps) {
             </div>
 
             {/* Actions */}
-            <div className={styles.actions}>
+            <div className={`${styles.actions} ${req.retryCancelled ? styles.actionsVisible : ''}`}>
               {(req.status === 'queued' || req.status === 'submitting' || req.status === 'generating' || req.retryCancelled) && (
                 <button
                   className={styles.actionBtn}

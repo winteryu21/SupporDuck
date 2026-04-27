@@ -135,6 +135,10 @@
   opacity: 1;
 }
 
+.actionsVisible {
+  opacity: 1;
+}
+
 .actionBtn {
   padding: var(--space-1);
   font-size: var(--text-xs);
