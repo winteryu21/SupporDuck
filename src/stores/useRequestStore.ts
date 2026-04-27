@@ -402,13 +402,9 @@ export const useRequestStore = create<RequestState>()(
         setTimeout(() => {
           const { requests } = useRequestStore.getState()
 
-          // Clear transient retryCancelled flag on all items
-          if (requests.some((r) => r.retryCancelled)) {
-            useRequestStore.setState((s) => ({
-              requests: s.requests.map((r) =>
-                r.retryCancelled ? { ...r, retryCancelled: false } : r),
-            }))
-          }
+          // Note: retryCancelled is intentionally preserved across reload.
+          // For generating+jobId requests, the user's cancel intent survives.
+          // For orphaned requests (below), it's irrelevant since they become failed.
 
           // Fix non-resumable items (no server-side state to reconnect to)
           const needsFix = requests.some(
