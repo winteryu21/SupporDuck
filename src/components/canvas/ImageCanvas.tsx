@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useRequestStore, type RequestItem } from '../../stores/useRequestStore.ts'
+import { useRequestStore, type RequestItem, type GalleryView } from '../../stores/useRequestStore.ts'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
 import { getImageUrl, type GeneratedImage } from '../../api/client.ts'
 import styles from './ImageCanvas.module.css'
@@ -30,26 +30,20 @@ function modeLabel(mode?: string): string {
 
 /**
  * Right-side canvas area for image preview.
- * Features:
- * - Checkerboard background for transparency
- * - Blue glow + shadow on images
- * - Top toolbar with image counter + actions
- * - Bottom info bar with metadata
- * - Left/right navigation for multi-image results
+ * Priority: selectedId request > galleryView > placeholder
  */
 export function ImageCanvas() {
-  const { requests, selectedId, dismissRequest, retryRequest, selectRequest } = useRequestStore()
+  const { requests, selectedId, galleryView, dismissRequest, retryRequest } = useRequestStore()
   const { activeId, workspaces } = useWorkspaceStore()
   const activeWorkspace = workspaces.find((ws) => ws.id === activeId)
 
   const [imageIndex, setImageIndex] = useState(0)
 
-  // Find the selected request
+  // 1. Show selected request's image (from Completed list)
   const selected = selectedId
     ? requests.find((r) => r.id === selectedId)
     : null
 
-  // Show image viewer when request is completed with images
   if (selected?.status === 'completed' && selected.images.length > 0) {
     return <ImageViewer
       request={selected}
@@ -60,7 +54,12 @@ export function ImageCanvas() {
     />
   }
 
-  // Placeholder
+  // 2. Show gallery view (from Gallery thumbnails)
+  if (galleryView) {
+    return <GalleryImageViewer view={galleryView} />
+  }
+
+  // 3. Placeholder
   const title = activeId === null
     ? 'No image yet'
     : `${activeWorkspace?.name ?? 'Workspace'}`
@@ -77,6 +76,61 @@ export function ImageCanvas() {
           </span>
           <p className={styles.placeholderTitle}>{title}</p>
           <p className={styles.placeholderSubtitle}>{subtitle}</p>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Simplified viewer for gallery images (not tied to a request).
+ */
+function GalleryImageViewer({ view }: { view: GalleryView }) {
+  const src = getImageUrl(view.workspaceId, view.filename)
+  const params = view.params
+  const format = params.outputCompression !== undefined ? 'JPEG' : 'PNG'
+
+  return (
+    <div className={styles.canvas}>
+      <div className={styles.toolbar}>
+        <span className={styles.imageCounter}>Gallery</span>
+        <div className={styles.toolbarActions}>
+          <button className={styles.toolbarBtn} onClick={() => {
+            const a = document.createElement('a')
+            a.href = src
+            a.download = view.filename
+            document.body.appendChild(a)
+            a.click()
+            document.body.removeChild(a)
+          }} title="Download">⬇</button>
+        </div>
+      </div>
+      <div className={styles.viewport}>
+        <div className={styles.imageWrapper}>
+          <img
+            key={view.filename}
+            src={src}
+            alt={view.revisedPrompt || view.prompt || 'Generated image'}
+            className={styles.generatedImage}
+          />
+        </div>
+      </div>
+      <div className={styles.infoBar}>
+        <p className={styles.infoPrompt}>
+          {view.revisedPrompt || view.prompt}
+        </p>
+        <div className={styles.infoMeta}>
+          <MetaChip label="Quality" value={params.quality ?? 'auto'} />
+          <MetaSep />
+          <MetaChip label="Size" value={params.size ?? 'auto'} />
+          <MetaSep />
+          <MetaChip label="Format" value={format} />
+          <MetaSep />
+          <MetaChip label="Background" value={params.background ?? 'auto'} />
+          <MetaSep />
+          <MetaChip label="Mode" value={modeLabel(params.mode)} />
+          <MetaSep />
+          <MetaChip label="Generated" value={formatDate(view.createdAt)} />
         </div>
       </div>
     </div>

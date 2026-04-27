@@ -28,15 +28,27 @@ export type RequestItem = {
   submitStartedAt: number | null
 }
 
+/** Gallery view — displays a history image without polluting the request list. */
+export type GalleryView = {
+  filename: string
+  workspaceId: string | null
+  prompt: string
+  revisedPrompt: string | null
+  createdAt: number
+  params: GenerateParams
+}
+
 type RequestState = {
   requests: RequestItem[]
   selectedId: string | null
+  galleryView: GalleryView | null
   _seqCounter: number
   addRequest: (prompt: string, workspaceId: string | null, params?: GenerateParams) => void
   cancelRequest: (id: string) => void
   retryRequest: (id: string) => void
   selectRequest: (id: string | null) => void
   dismissRequest: (id: string) => void
+  setGalleryView: (view: GalleryView | null) => void
 }
 
 // ── Module-level polling engine ────────────────────────────────────────
@@ -267,6 +279,7 @@ export const useRequestStore = create<RequestState>()(
     (set, get) => ({
       requests: [],
       selectedId: null,
+      galleryView: null,
       _seqCounter: 0,
 
       addRequest: (prompt, workspaceId, params = {}) => {
@@ -314,7 +327,9 @@ export const useRequestStore = create<RequestState>()(
         ensurePolling()
       },
 
-      selectRequest: (id) => set({ selectedId: id }),
+      selectRequest: (id) => set({ selectedId: id, galleryView: null }),
+
+      setGalleryView: (view) => set({ galleryView: view, selectedId: null }),
 
       dismissRequest: (id) => {
         set((s) => ({
@@ -334,6 +349,7 @@ export const useRequestStore = create<RequestState>()(
           images: r.images.map((img) => ({ ...img, image: '' })),
         })),
         selectedId: s.selectedId,
+        galleryView: null,  // Don't persist gallery selection
         _seqCounter: s._seqCounter,
       }),
       onRehydrateStorage: () => (state) => {
