@@ -53,7 +53,6 @@ type RequestListProps = {
 export function RequestList({ filter }: RequestListProps) {
   const {
     requests,
-    galleryView,
     cancelRequest,
     retryRequest,
     setGalleryView,
@@ -92,14 +91,12 @@ export function RequestList({ filter }: RequestListProps) {
     <div className={styles.list}>
       {filtered.map((req) => {
         const status = getStatusInfo(req)
-        const isSelected = galleryView != null && req.status === 'completed' &&
-          req.images.some((img) => img.filename === galleryView.filename)
         const isClickable = req.status === 'completed'
 
         return (
           <div
             key={req.id}
-            className={`${styles.item} ${isSelected ? styles.itemSelected : ''} ${isClickable ? styles.itemClickable : ''}`}
+            className={`${styles.item} ${isClickable ? styles.itemClickable : ''}`}
             onClick={isClickable ? () => handleCompletedClick(req) : undefined}
             role={isClickable ? 'button' : undefined}
             tabIndex={isClickable ? 0 : undefined}
