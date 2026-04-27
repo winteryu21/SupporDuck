@@ -57,7 +57,7 @@ export function classifyError(raw: string): ClassifiedError {
     }
     // Rate limit hit during stream
     if (msg.includes('rate_limit_error') || msg.includes('rate_limit')) {
-      return { code: 'RATE_LIMITED', status: 429, retryable: true, message: 'Rate limited. Retrying after delay.' }
+      return { code: 'RATE_LIMITED', status: 429, retryable: false, message: 'Rate limited. Please wait and try again.' }
     }
     // Generic server error during stream — transient, retryable
     if (msg.includes('server_error')) {
@@ -75,7 +75,7 @@ export function classifyError(raw: string): ClassifiedError {
 
   // Rate limiting (429)
   if (msg.includes('429') || msg.includes('rate_limit') || msg.includes('rate limit')) {
-    return { code: 'RATE_LIMITED', status: 429, retryable: true, message: 'Rate limited. Retrying after delay.' }
+    return { code: 'RATE_LIMITED', status: 429, retryable: false, message: 'Rate limited. Please wait and try again.' }
   }
 
   // Usage / billing limit
