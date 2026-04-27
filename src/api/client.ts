@@ -98,11 +98,15 @@ export async function apiPollJobs(ids: string[]): Promise<JobsResponse> {
 export type HistoryEntry = {
   filename: string
   prompt: string
+  userPrompt: string
   revisedPrompt: string | null
+  mode: string
   quality: string
   size: string
-  model: string
   format: string
+  background: string | null
+  moderation: string
+  model: string
   workspaceId: string | null
   createdAt: number
 }
@@ -119,10 +123,12 @@ export async function apiLoadHistory(workspaceId: string | null): Promise<Histor
 }
 
 /**
- * Get the URL for a history image.
+ * Get the URL for a generated image (served as static file).
  */
-export function getHistoryImageUrl(workspaceId: string | null, filename: string): string {
-  const params = new URLSearchParams({ filename })
-  if (workspaceId) params.set('workspaceId', workspaceId)
-  return `/api/history/image?${params.toString()}`
+export function getImageUrl(workspaceId: string | null, filename: string): string {
+  const wsPath = workspaceId ? encodeURIComponent(workspaceId) : '_scratchpad'
+  return `/images/${wsPath}/${filename}`
 }
+
+/** @deprecated Use getImageUrl instead */
+export const getHistoryImageUrl = getImageUrl

@@ -1,17 +1,15 @@
 import { useState } from 'react'
 import { useRequestStore, type RequestItem } from '../../stores/useRequestStore.ts'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
-import { getHistoryImageUrl, type GeneratedImage } from '../../api/client.ts'
+import { getImageUrl, type GeneratedImage } from '../../api/client.ts'
 import styles from './ImageCanvas.module.css'
 
 /**
- * Resolve the display URL for an image.
- * Uses base64 data when available (current session), or
- * falls back to the history API URL after page reload.
+ * Get the display URL for an image.
+ * Always uses the static file URL — no base64.
  */
 function resolveImageSrc(img: GeneratedImage, workspaceId: string | null): string {
-  if (img.image) return img.image
-  if (img.filename) return getHistoryImageUrl(workspaceId, img.filename)
+  if (img.filename) return getImageUrl(workspaceId, img.filename)
   return ''
 }
 

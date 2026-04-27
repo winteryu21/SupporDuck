@@ -2,6 +2,7 @@ import { CollapsibleSection } from './CollapsibleSection.tsx'
 import { WorkspaceSelector } from './WorkspaceSelector.tsx'
 import { RequestList } from './RequestList.tsx'
 import { ParamPanel } from './ParamPanel.tsx'
+import { Gallery } from './Gallery.tsx'
 import { useRequestStore } from '../../stores/useRequestStore.ts'
 import { useParamStore, PARAM_OPTIONS, validateCustomSize } from '../../stores/useParamStore.ts'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
@@ -114,10 +115,8 @@ export function Sidebar() {
           <ParamPanel />
         </CollapsibleSection>
 
-        <CollapsibleSection title="History">
-          <div className={styles.paramPlaceholder}>
-            <p className={styles.paramLabel}>Generation history will appear here</p>
-          </div>
+        <CollapsibleSection title="Gallery" defaultOpen>
+          <Gallery />
         </CollapsibleSection>
       </div>
 

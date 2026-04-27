@@ -117,7 +117,7 @@ async function processJob(
           responseId: r.value.responseId,
         })
         images.push({
-          image: `data:image/png;base64,${r.value.b64}`,
+          image: '',  // No base64 — client uses /images/ URL
           filename: saved.filename,
           revisedPrompt: r.value.revisedPrompt,
           usage: r.value.usage,
@@ -176,8 +176,44 @@ export function apiPlugin(): Plugin {
     name: 'supporduck-api',
 
     configureServer(server) {
-      // Start OAuth proxy when Vite dev server starts
+      // Start OAuth proxy child process
       startOAuthProxy(OAUTH_PROXY_PORT)
+
+      // ── Static image serving ─────────────────────────────────────
+      // Serves generated images directly from disk.
+      // URL: /images/{workspaceId}/{filename}
+      server.middlewares.use('/images', (req: IncomingMessage, res: ServerResponse, next) => {
+        if (req.method !== 'GET') return next()
+        // req.url is relative to mount path, e.g. "/NIKKE/1234_abcd.png"
+        const parts = (req.url ?? '').split('/').filter(Boolean)
+        if (parts.length < 1) return next()
+
+        let workspaceId: string | null
+        let filename: string
+        if (parts.length === 1) {
+          // /images/filename.png → scratchpad
+          workspaceId = null
+          filename = parts[0].split('?')[0]
+        } else {
+          // /images/workspaceId/filename.png
+          workspaceId = decodeURIComponent(parts[0])
+          filename = parts[1].split('?')[0]
+        }
+
+        const filepath = getImagePath(workspaceId, filename)
+        if (!existsSync(filepath)) {
+          json(res, 404, { error: 'Image not found' })
+          return
+        }
+
+        // Set proper content type based on extension
+        const ext = filename.split('.').pop()?.toLowerCase()
+        const mime = ext === 'jpeg' || ext === 'jpg' ? 'image/jpeg'
+          : ext === 'webp' ? 'image/webp'
+          : 'image/png'
+        res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'public, max-age=31536000, immutable' })
+        createReadStream(filepath).pipe(res)
+      })
 
       // POST /api/generate — accept job and return immediately
       server.middlewares.use('/api/generate', async (req: IncomingMessage, res: ServerResponse, next) => {
