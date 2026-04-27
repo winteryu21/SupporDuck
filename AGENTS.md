@@ -1,10 +1,12 @@
 # AGENTS.md — SupporDuck
 
-> Context file for AI agents working on this codebase.
+> Design and implement a flawlessly engineered software architecture that pursues the ultimate UX.
+> Write code that minimizes bugs, maximizes reusability, and ensures easy maintainability.
+> Eliminate unnecessary complexity, avoid over-engineering, and keep the code intuitive and concise.
 
 ## Project Overview
 
-SupporDuck is a local-first web UI for OpenAI image generation (gpt-image-1/2).
+SupporDuck is a local-first web UI for OpenAI image generation (gpt-image-2).
 It reuses Codex CLI authentication via an OAuth proxy and persists generated
 images with rich sidecar metadata to the local filesystem.
 
