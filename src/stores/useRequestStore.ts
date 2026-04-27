@@ -26,6 +26,8 @@ export type RequestItem = {
   jobId: string | null
   /** Tracks when submitJob started, for stale detection. */
   submitStartedAt: number | null
+  /** When true, the current attempt will finish but no further retries. */
+  retryCancelled?: boolean
 }
 
 /** Gallery view — displays a history image without polluting the request list. */
@@ -190,6 +192,16 @@ function failStaleSubmissions() {
  * SYNCHRONOUS — schedules retry via setTimeout instead of await.
  */
 function handleJobFailure(req: RequestItem, error: string, retryable: boolean) {
+  // Respect retryCancelled flag — user chose to stop retrying
+  if (req.retryCancelled) {
+    console.log(`[poll] ${req.id.slice(-8)}: retry cancelled by user`)
+    setStore((s) => ({
+      requests: s.requests.map((r) =>
+        r.id === req.id ? { ...r, status: 'failed' as const, error: `${error} (cancelled)`, jobId: null, submitStartedAt: null, retryCancelled: false } : r),
+    }))
+    return
+  }
+
   if (retryable && req.retryCount < MAX_AUTO_RETRIES) {
     console.log(`[poll] ${req.id.slice(-8)}: scheduling retry ${req.retryCount + 1}/${MAX_AUTO_RETRIES}`)
     setStore((s) => ({
@@ -210,11 +222,17 @@ function handleJobFailure(req: RequestItem, error: string, retryable: boolean) {
   }
 }
 
-/** Start queued requests up to MAX_CONCURRENT. */
+/**
+ * Start queued requests up to MAX_CONCURRENT.
+ * FIFO: requests array is newest-first, so we reverse to drain oldest first.
+ */
 function drainQueue() {
   const { requests } = getStore()
   const active = requests.filter((r) => r.status === 'submitting' || r.status === 'generating').length
-  const queued = requests.filter((r) => r.status === 'queued' && !submittingIds.has(r.id))
+  // Reverse to get FIFO order (requests array is newest-first)
+  const queued = requests
+    .filter((r) => r.status === 'queued' && !submittingIds.has(r.id))
+    .reverse()
   const slots = MAX_CONCURRENT - active
 
   if (queued.length > 0 && slots > 0) {
@@ -303,11 +321,22 @@ export const useRequestStore = create<RequestState>()(
       },
 
       cancelRequest: (id) => {
-        if (get().requests.find((r) => r.id === id)?.status !== 'queued') return
-        set((s) => ({
-          requests: s.requests.filter((r) => r.id !== id),
-          selectedId: s.selectedId === id ? null : s.selectedId,
-        }))
+        const req = get().requests.find((r) => r.id === id)
+        if (!req) return
+
+        if (req.status === 'queued') {
+          // Queued: remove entirely
+          set((s) => ({
+            requests: s.requests.filter((r) => r.id !== id),
+            selectedId: s.selectedId === id ? null : s.selectedId,
+          }))
+        } else if (req.status === 'submitting' || req.status === 'generating') {
+          // In-flight: let current attempt finish, but stop retrying
+          set((s) => ({
+            requests: s.requests.map((r) =>
+              r.id === id ? { ...r, retryCancelled: true } : r),
+          }))
+        }
       },
 
       retryRequest: (id) => {

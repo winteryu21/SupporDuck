@@ -120,15 +120,16 @@ export function RequestList({ filter }: RequestListProps) {
 
             {/* Actions */}
             <div className={styles.actions}>
-              {req.status === 'queued' && (
+              {(req.status === 'queued' || req.status === 'submitting' || req.status === 'generating') && (
                 <button
                   className={styles.actionBtn}
                   onClick={(e) => { e.stopPropagation(); cancelRequest(req.id) }}
                   type="button"
                   aria-label="Cancel"
-                  title="Cancel"
+                  title={req.retryCancelled ? 'Cancelling after current attempt...' : 'Cancel'}
+                  disabled={req.retryCancelled}
                 >
-                  ✕
+                  {req.retryCancelled ? '⏳' : '✕'}
                 </button>
               )}
               {req.status === 'failed' && (
