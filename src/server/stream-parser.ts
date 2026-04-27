@@ -62,9 +62,11 @@ export async function readImageStream(res: Response): Promise<StreamResult> {
           if (typeof ws === 'number' && ws > webSearchCalls) webSearchCalls = ws
         }
 
-        // Stream error
+        // Stream error — preserve the error code for classify.ts
         if (data.type === 'error') {
-          throw new Error(`Stream error: ${data.error?.code || 'unknown'} - ${data.error?.message || ''}`)
+          const code = data.error?.code || 'unknown'
+          const errMsg = data.error?.message || ''
+          throw new Error(`Stream error [${code}]: ${errMsg}`)
         }
       } catch (e) {
         if (e instanceof Error && e.message.startsWith('Stream error')) throw e

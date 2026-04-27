@@ -45,9 +45,37 @@ export function classifyError(raw: string): ClassifiedError {
   const msg = raw.toLowerCase()
   const jsonMsg = extractJsonMessage(raw)
 
+  // Log raw error for debugging — helps distinguish misclassifications
+  console.log(`[classify] raw: ${raw.slice(0, 200)}`)
+
+  // ── SSE stream errors (highest priority — most specific) ─────────
+  // Format from stream-parser: "Stream error [code]: message"
+  if (msg.includes('stream error')) {
+    // Image generation specifically failed (safety/content filter)
+    if (msg.includes('image_generation_failed')) {
+      return { code: 'SAFETY_REFUSAL', status: 422, retryable: true, message: 'Image generation blocked by safety filter.' }
+    }
+    // Rate limit hit during stream
+    if (msg.includes('rate_limit_error') || msg.includes('rate_limit')) {
+      return { code: 'RATE_LIMITED', status: 429, retryable: true, message: 'Rate limited. Retrying after delay.' }
+    }
+    // Generic server error during stream — transient, retryable
+    if (msg.includes('server_error')) {
+      return { code: 'UPSTREAM_5XX', status: 502, retryable: true, message: 'OpenAI server error (stream).' }
+    }
+    // Invalid request surfaced via stream
+    if (msg.includes('invalid_request_error')) {
+      return { code: 'BAD_REQUEST', status: 400, retryable: false, message: jsonMsg ?? 'Invalid request parameters.' }
+    }
+    // Unknown stream error — retryable since it may be transient
+    return { code: 'UPSTREAM_5XX', status: 502, retryable: true, message: `Stream error: ${raw.slice(0, 100)}` }
+  }
+
+  // ── HTTP-level errors from OAuth proxy ───────────────────────────
+
   // Rate limiting (429)
   if (msg.includes('429') || msg.includes('rate_limit') || msg.includes('rate limit')) {
-    return { code: 'RATE_LIMITED', status: 429, retryable: false, message: 'Rate limited. Please wait a moment and try again.' }
+    return { code: 'RATE_LIMITED', status: 429, retryable: true, message: 'Rate limited. Retrying after delay.' }
   }
 
   // Usage / billing limit
@@ -60,11 +88,9 @@ export function classifyError(raw: string): ClassifiedError {
     return { code: 'MODERATION_REFUSED', status: 422, retryable: true, message: 'Content blocked by moderation.' }
   }
 
-  // Safety refusal (output filter) — includes OpenAI's masked "server_error"
-  // which appears in SSE streams when content triggers safety systems
-  if (msg.includes('safety') || msg.includes('output filter') || msg.includes('refused')
-      || (msg.includes('server_error') && msg.includes('stream error'))) {
-    return { code: 'SAFETY_REFUSAL', status: 422, retryable: true, message: 'Likely blocked by safety filter.' }
+  // Safety refusal (output filter)
+  if (msg.includes('safety') || msg.includes('output filter') || msg.includes('refused')) {
+    return { code: 'SAFETY_REFUSAL', status: 422, retryable: true, message: 'Blocked by safety filter.' }
   }
 
   // Auth - token expired
