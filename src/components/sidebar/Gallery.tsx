@@ -17,7 +17,6 @@ export function Gallery() {
   const selectedId = useRequestStore((s) => s.selectedId)
   const galleryView = useRequestStore((s) => s.galleryView)
   const setGalleryView = useRequestStore((s) => s.setGalleryView)
-  const selectRequest = useRequestStore((s) => s.selectRequest)
 
   const [entries, setEntries] = useState<HistoryEntry[]>([])
   const [loading, setLoading] = useState(false)
@@ -72,19 +71,8 @@ export function Gallery() {
     setGalleryView(view)
   }
 
-  /** Handle thumbnail click. */
+  /** Handle thumbnail click — always use gallery view. */
   const handleSelect = (entry: HistoryEntry) => {
-    // Try to find a matching request in the store (current session)
-    const match = requests.find((r) =>
-      r.status === 'completed' &&
-      r.images.some((img) => img.filename === entry.filename),
-    )
-    if (match) {
-      selectRequest(match.id)
-      return
-    }
-
-    // No matching request — use gallery view
     selectEntryAsGalleryView(entry)
   }
 
