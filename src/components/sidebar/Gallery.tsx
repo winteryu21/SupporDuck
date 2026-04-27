@@ -1,7 +1,9 @@
 import { useState, useEffect, useCallback } from 'react'
+import { createPortal } from 'react-dom'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
 import { useRequestStore, type GalleryView } from '../../stores/useRequestStore.ts'
 import { apiLoadHistory, getImageUrl, type HistoryEntry } from '../../api/client.ts'
+import { GalleryPopup } from './GalleryPopup.tsx'
 import styles from './Gallery.module.css'
 
 /**
@@ -20,6 +22,7 @@ export function Gallery() {
 
   const [entries, setEntries] = useState<HistoryEntry[]>([])
   const [loading, setLoading] = useState(false)
+  const [popupOpen, setPopupOpen] = useState(false)
 
   /** Load history entries for the active workspace. */
   const loadEntries = useCallback(async () => {
@@ -111,27 +114,42 @@ export function Gallery() {
   }
 
   return (
-    <div className={styles.grid}>
-      {entries.map((entry) => {
-        const thumbUrl = getImageUrl(entry.workspaceId, entry.filename)
-        const isSelected = selectedFilename === entry.filename
+    <>
+      <div className={styles.wrapper}>
+        <div className={styles.grid}>
+          {entries.map((entry) => {
+            const thumbUrl = getImageUrl(entry.workspaceId, entry.filename)
+            const isSelected = selectedFilename === entry.filename
 
-        return (
-          <button
-            key={entry.filename}
-            className={`${styles.thumb} ${isSelected ? styles.thumbSelected : ''}`}
-            onClick={() => handleSelect(entry)}
-            title={entry.prompt}
-          >
-            <img
-              src={thumbUrl}
-              alt={entry.prompt}
-              className={styles.thumbImg}
-              loading="lazy"
-            />
-          </button>
-        )
-      })}
-    </div>
+            return (
+              <button
+                key={entry.filename}
+                className={`${styles.thumb} ${isSelected ? styles.thumbSelected : ''}`}
+                onClick={() => handleSelect(entry)}
+                title={entry.prompt}
+              >
+                <img
+                  src={thumbUrl}
+                  alt={entry.prompt}
+                  className={styles.thumbImg}
+                  loading="lazy"
+                />
+              </button>
+            )
+          })}
+        </div>
+        <button
+          className={styles.expandBtn}
+          onClick={() => setPopupOpen(true)}
+          title="전체 갤러리 보기"
+        >
+          ⤢
+        </button>
+      </div>
+      {popupOpen && createPortal(
+        <GalleryPopup onClose={() => setPopupOpen(false)} />,
+        document.body,
+      )}
+    </>
   )
 }
