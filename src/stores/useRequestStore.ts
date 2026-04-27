@@ -331,10 +331,10 @@ export const useRequestStore = create<RequestState>()(
             selectedId: s.selectedId === id ? null : s.selectedId,
           }))
         } else if (req.status === 'submitting' || req.status === 'generating') {
-          // In-flight: let current attempt finish, but stop retrying
+          // In-flight: toggle retryCancelled (click again to un-cancel)
           set((s) => ({
             requests: s.requests.map((r) =>
-              r.id === id ? { ...r, retryCancelled: true } : r),
+              r.id === id ? { ...r, retryCancelled: !r.retryCancelled } : r),
           }))
         }
       },
@@ -352,9 +352,8 @@ export const useRequestStore = create<RequestState>()(
           params: req.params, jobId: null, submitStartedAt: null,
         }
         set((s) => ({
-          requests: [retried, ...s.requests.filter((r) => r.id !== id)],
+          requests: [retried, ...s.requests],
           _seqCounter: seq,
-          selectedId: s.selectedId === id ? null : s.selectedId,
         }))
         drainQueue()
         ensurePolling()
