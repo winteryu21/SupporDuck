@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
 import { useRequestStore, type GalleryView } from '../../stores/useRequestStore.ts'
@@ -7,11 +7,29 @@ import { GalleryPopup } from './GalleryPopup.tsx'
 import styles from './Gallery.module.css'
 
 /**
+ * Convert a HistoryEntry to a GalleryView.
+ */
+function entryToView(entry: HistoryEntry): GalleryView {
+  return {
+    filename: entry.filename,
+    workspaceId: entry.workspaceId,
+    prompt: entry.userPrompt || entry.prompt,
+    revisedPrompt: entry.revisedPrompt,
+    createdAt: entry.createdAt,
+    params: {
+      quality: entry.quality,
+      size: entry.size,
+      mode: (entry.mode === 'direct' ? 'direct' : 'auto') as 'auto' | 'direct',
+      model: entry.model,
+      background: entry.background ?? undefined,
+    },
+  }
+}
+
+/**
  * Gallery section showing all generated images in the current workspace.
- * Loads from the server history API and displays as a horizontal-scrolling
- * thumbnail grid. Clicking a thumbnail shows the full image in the canvas.
- *
- * Uses `setGalleryView` instead of injecting synthetic requests.
+ * Horizontal-scrolling thumbnail strip with auto-scroll to selection
+ * and wheel navigation.
  */
 export function Gallery() {
   const activeId = useWorkspaceStore((s) => s.activeId)
@@ -19,10 +37,13 @@ export function Gallery() {
   const selectedId = useRequestStore((s) => s.selectedId)
   const galleryView = useRequestStore((s) => s.galleryView)
   const setGalleryView = useRequestStore((s) => s.setGalleryView)
+  const setGalleryEntries = useRequestStore((s) => s.setGalleryEntries)
+  const navigateGallery = useRequestStore((s) => s.navigateGallery)
 
   const [entries, setEntries] = useState<HistoryEntry[]>([])
   const [loading, setLoading] = useState(false)
   const [popupOpen, setPopupOpen] = useState(false)
+  const gridRef = useRef<HTMLDivElement>(null)
 
   /** Load history entries for the active workspace. */
   const loadEntries = useCallback(async () => {
@@ -30,6 +51,9 @@ export function Gallery() {
     try {
       const data = await apiLoadHistory(activeId)
       setEntries(data)
+      // Store as GalleryView[] for navigation
+      const views = data.map(entryToView)
+      setGalleryEntries(views)
       return data
     } catch (e) {
       console.warn('[gallery] Failed to load history:', e)
@@ -37,47 +61,17 @@ export function Gallery() {
     } finally {
       setLoading(false)
     }
-  }, [activeId])
+  }, [activeId, setGalleryEntries])
 
   /**
-   * Auto-select the most recent image when:
-   * - No request is currently selected AND no gallery view active
+   * Auto-select the most recent image when nothing is selected.
    */
   const autoSelectLatest = useCallback((data: HistoryEntry[]) => {
     if (data.length === 0) return
-
     const { selectedId: selId, galleryView: gv } = useRequestStore.getState()
-
-    // Already viewing something — don't override
     if (selId || gv) return
-
-    // Select the most recent gallery entry
-    selectEntryAsGalleryView(data[0])
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
-
-  /** Convert a HistoryEntry to a GalleryView and set it. */
-  const selectEntryAsGalleryView = (entry: HistoryEntry) => {
-    const view: GalleryView = {
-      filename: entry.filename,
-      workspaceId: entry.workspaceId,
-      prompt: entry.userPrompt || entry.prompt,
-      revisedPrompt: entry.revisedPrompt,
-      createdAt: entry.createdAt,
-      params: {
-        quality: entry.quality,
-        size: entry.size,
-        mode: (entry.mode === 'direct' ? 'direct' : 'auto') as 'auto' | 'direct',
-        model: entry.model,
-        background: entry.background ?? undefined,
-      },
-    }
-    setGalleryView(view)
-  }
-
-  /** Handle thumbnail click — always use gallery view. */
-  const handleSelect = (entry: HistoryEntry) => {
-    selectEntryAsGalleryView(entry)
-  }
+    setGalleryView(entryToView(data[0]))
+  }, [setGalleryView])
 
   // Reload when workspace changes
   useEffect(() => {
@@ -92,10 +86,7 @@ export function Gallery() {
 
   /** Determine which filename is currently "selected" for highlighting. */
   const getSelectedFilename = (): string | null => {
-    // Gallery view active
     if (galleryView) return galleryView.filename
-
-    // Selected request — find its first image filename
     if (selectedId) {
       const req = requests.find((r) => r.id === selectedId)
       if (req?.images[0]?.filename) return req.images[0].filename
@@ -104,6 +95,28 @@ export function Gallery() {
   }
 
   const selectedFilename = getSelectedFilename()
+
+  // Auto-scroll to selected thumbnail
+  useEffect(() => {
+    if (!selectedFilename || !gridRef.current) return
+    const el = gridRef.current.querySelector(`[data-filename="${selectedFilename}"]`)
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' })
+    }
+  }, [selectedFilename])
+
+  // Wheel navigation on the gallery strip
+  useEffect(() => {
+    const el = gridRef.current
+    if (!el) return
+    const handler = (e: WheelEvent) => {
+      e.preventDefault()
+      const delta = e.deltaY > 0 ? 1 : -1
+      navigateGallery(delta)
+    }
+    el.addEventListener('wheel', handler, { passive: false })
+    return () => el.removeEventListener('wheel', handler)
+  }, [navigateGallery])
 
   if (loading && entries.length === 0) {
     return <p className={styles.empty}>Loading...</p>
@@ -116,7 +129,7 @@ export function Gallery() {
   return (
     <>
       <div className={styles.wrapper}>
-        <div className={styles.grid}>
+        <div className={styles.grid} ref={gridRef}>
           {entries.map((entry) => {
             const thumbUrl = getImageUrl(entry.workspaceId, entry.filename)
             const isSelected = selectedFilename === entry.filename
@@ -124,8 +137,9 @@ export function Gallery() {
             return (
               <button
                 key={entry.filename}
+                data-filename={entry.filename}
                 className={`${styles.thumb} ${isSelected ? styles.thumbSelected : ''}`}
-                onClick={() => handleSelect(entry)}
+                onClick={() => setGalleryView(entryToView(entry))}
                 title={entry.prompt}
               >
                 <img

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useRef, useEffect, useCallback } from 'react'
 import { useRequestStore, type RequestItem, type GalleryView } from '../../stores/useRequestStore.ts'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
 import { getImageUrl, type GeneratedImage } from '../../api/client.ts'
@@ -84,11 +84,27 @@ export function ImageCanvas() {
 
 /**
  * Simplified viewer for gallery images (not tied to a request).
+ * Supports mouse wheel navigation between gallery entries.
  */
 function GalleryImageViewer({ view }: { view: GalleryView }) {
+  const navigateGallery = useRequestStore((s) => s.navigateGallery)
   const src = getImageUrl(view.workspaceId, view.filename)
   const params = view.params
   const format = params.outputCompression !== undefined ? 'JPEG' : 'PNG'
+  const viewportRef = useRef<HTMLDivElement>(null)
+
+  // Wheel navigation: scroll up/down → prev/next gallery image
+  useEffect(() => {
+    const el = viewportRef.current
+    if (!el) return
+    const handler = (e: WheelEvent) => {
+      e.preventDefault()
+      const delta = e.deltaY > 0 ? 1 : -1
+      navigateGallery(delta)
+    }
+    el.addEventListener('wheel', handler, { passive: false })
+    return () => el.removeEventListener('wheel', handler)
+  }, [navigateGallery])
 
   return (
     <div className={styles.canvas}>
@@ -105,7 +121,7 @@ function GalleryImageViewer({ view }: { view: GalleryView }) {
           }} title="Download">⬇</button>
         </div>
       </div>
-      <div className={styles.viewport}>
+      <div className={styles.viewport} ref={viewportRef}>
         <div className={styles.imageWrapper}>
           <img
             key={view.filename}
@@ -162,6 +178,21 @@ function ImageViewer({
 
   const hasPrev = idx > 0
   const hasNext = idx < total - 1
+  const viewportRef = useRef<HTMLDivElement>(null)
+
+  // Wheel navigation: scroll up/down → prev/next image (for n>1)
+  useEffect(() => {
+    const el = viewportRef.current
+    if (!el || total <= 1) return
+    const handler = (e: WheelEvent) => {
+      e.preventDefault()
+      const delta = e.deltaY > 0 ? 1 : -1
+      const newIdx = Math.max(0, Math.min(total - 1, idx + delta))
+      if (newIdx !== idx) setImageIndex(newIdx)
+    }
+    el.addEventListener('wheel', handler, { passive: false })
+    return () => el.removeEventListener('wheel', handler)
+  }, [total, idx, setImageIndex])
 
   /** Download the current image. */
   const handleDownload = () => {
@@ -202,7 +233,7 @@ function ImageViewer({
       </div>
 
       {/* ── Image viewport with checkerboard ── */}
-      <div className={styles.viewport}>
+      <div className={styles.viewport} ref={viewportRef}>
         {hasPrev && (
           <button
             className={`${styles.navBtn} ${styles.navPrev}`}

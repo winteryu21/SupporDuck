@@ -65,6 +65,11 @@ function json(res: ServerResponse, status: number, data: unknown): void {
 
 // ── Background generation ──────────────────────────────────────────────
 
+/** Timestamp helper for log lines: HH:mm:ss */
+function ts(): string {
+  return new Date().toTimeString().slice(0, 8)
+}
+
 /** Process a generation job in the background. */
 async function processJob(
   jobId: string,
@@ -78,7 +83,7 @@ async function processJob(
   const count = Math.min(Math.max(parseInt(String(n)) || 1, 1), 8)
   const promptPreview = String(prompt).slice(0, 60) + (String(prompt).length > 60 ? '...' : '')
   const startTime = Date.now()
-  console.log(`[gen] ← "${promptPreview}" (job=${jobId.slice(-6)}, n=${count}, ${mode || 'auto'}, ${size || 'auto'})`)
+  console.log(`[gen ${ts()}] ← "${promptPreview}" (job=${jobId.slice(-6)}, n=${count}, ${mode || 'auto'}, ${size || 'auto'})`)
 
   try {
     const results = await Promise.allSettled(
@@ -136,7 +141,7 @@ async function processJob(
         ? (firstError.reason as Error).message
         : 'All generation attempts failed (output filter)'
       const classified = classifyError(errMsg)
-      console.log(`[gen] ✗ ${classified.code} (${elapsed}s) — ${classified.message}`)
+      console.log(`[gen ${ts()}] ✗ ${classified.code} (${elapsed}s) — ${classified.message}`)
       job.status = 'failed'
       job.error = classified.message
       job.errorCode = classified.code
@@ -145,16 +150,16 @@ async function processJob(
     }
 
     if (failedCount > 0) {
-      console.log(`[gen] ✓ ${images.length}/${count} image(s) saved, ${failedCount} failed (${elapsed}s)`)
+      console.log(`[gen ${ts()}] ✓ ${images.length}/${count} image(s) saved, ${failedCount} failed (${elapsed}s)`)
     } else {
-      console.log(`[gen] ✓ ${images.length} image(s) saved (${elapsed}s)`)
+      console.log(`[gen ${ts()}] ✓ ${images.length} image(s) saved (${elapsed}s)`)
     }
     job.status = 'completed'
     job.images = images
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     const classified = classifyError(msg)
-    console.log(`[gen] ✗ ${classified.code} — ${classified.message}`)
+    console.log(`[gen ${ts()}] ✗ ${classified.code} — ${classified.message}`)
     const job = jobs.get(jobId)
     if (job) {
       job.status = 'failed'

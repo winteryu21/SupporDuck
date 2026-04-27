@@ -42,6 +42,7 @@ type RequestState = {
   requests: RequestItem[]
   selectedId: string | null
   galleryView: GalleryView | null
+  galleryEntries: GalleryView[]
   _seqCounter: number
   addRequest: (prompt: string, workspaceId: string | null, params?: GenerateParams) => void
   cancelRequest: (id: string) => void
@@ -49,6 +50,8 @@ type RequestState = {
   selectRequest: (id: string | null) => void
   dismissRequest: (id: string) => void
   setGalleryView: (view: GalleryView | null) => void
+  setGalleryEntries: (entries: GalleryView[]) => void
+  navigateGallery: (delta: number) => void
 }
 
 // ── Module-level polling engine ────────────────────────────────────────
@@ -280,6 +283,7 @@ export const useRequestStore = create<RequestState>()(
       requests: [],
       selectedId: null,
       galleryView: null,
+      galleryEntries: [],
       _seqCounter: 0,
 
       addRequest: (prompt, workspaceId, params = {}) => {
@@ -331,6 +335,18 @@ export const useRequestStore = create<RequestState>()(
 
       setGalleryView: (view) => set({ galleryView: view, selectedId: null }),
 
+      setGalleryEntries: (entries) => set({ galleryEntries: entries }),
+
+      navigateGallery: (delta) => {
+        const { galleryView: gv, galleryEntries: entries } = get()
+        if (!gv || entries.length === 0) return
+        const idx = entries.findIndex((e) => e.filename === gv.filename)
+        if (idx === -1) return
+        const newIdx = Math.max(0, Math.min(entries.length - 1, idx + delta))
+        if (newIdx === idx) return
+        set({ galleryView: entries[newIdx], selectedId: null })
+      },
+
       dismissRequest: (id) => {
         set((s) => ({
           requests: s.requests.filter((r) => r.id !== id),
@@ -350,6 +366,7 @@ export const useRequestStore = create<RequestState>()(
         })),
         selectedId: s.selectedId,
         galleryView: null,  // Don't persist gallery selection
+        galleryEntries: [],  // Don't persist gallery entries
         _seqCounter: s._seqCounter,
       }),
       onRehydrateStorage: () => (state) => {
