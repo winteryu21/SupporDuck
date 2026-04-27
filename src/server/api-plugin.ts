@@ -211,7 +211,7 @@ export function apiPlugin(): Plugin {
         const mime = ext === 'jpeg' || ext === 'jpg' ? 'image/jpeg'
           : ext === 'webp' ? 'image/webp'
           : 'image/png'
-        res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'public, max-age=31536000, immutable' })
+        res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'no-store' })
         createReadStream(filepath).pipe(res)
       })
 
