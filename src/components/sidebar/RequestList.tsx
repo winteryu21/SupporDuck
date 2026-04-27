@@ -112,7 +112,6 @@ export function RequestList({ filter }: RequestListProps) {
                   <span className={styles.spinner} />
                 )}
                 {status.label}
-                {req.retryCancelled && ' ⏳'}
               </span>
               {req.status === 'failed' && req.error && (
                 <p className={styles.errorReason} title={req.error}>{req.error}</p>
@@ -121,7 +120,7 @@ export function RequestList({ filter }: RequestListProps) {
 
             {/* Actions */}
             <div className={styles.actions}>
-              {(req.status === 'queued' || req.status === 'submitting' || req.status === 'generating') && (
+              {(req.status === 'queued' || req.status === 'submitting' || req.status === 'generating' || req.retryCancelled) && (
                 <button
                   className={styles.actionBtn}
                   onClick={(e) => { e.stopPropagation(); cancelRequest(req.id) }}
