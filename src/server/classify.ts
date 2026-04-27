@@ -59,9 +59,9 @@ export function classifyError(raw: string): ClassifiedError {
     if (msg.includes('rate_limit_error') || msg.includes('rate_limit')) {
       return { code: 'RATE_LIMITED', status: 429, retryable: false, message: 'Rate limited. Please wait and try again.' }
     }
-    // Generic server error during stream — transient, retryable
+    // OpenAI masks image safety/content filter rejections as server_error
     if (msg.includes('server_error')) {
-      return { code: 'UPSTREAM_5XX', status: 502, retryable: true, message: 'OpenAI server error (stream).' }
+      return { code: 'SAFETY_REFUSAL', status: 422, retryable: true, message: 'Likely blocked by safety filter.' }
     }
     // Invalid request surfaced via stream
     if (msg.includes('invalid_request_error')) {
