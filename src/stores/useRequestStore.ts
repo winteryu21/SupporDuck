@@ -150,7 +150,7 @@ async function tick() {
         setStore((s) => ({
           requests: s.requests.map((r) =>
             r.id === req.id
-              ? { ...r, status: 'completed' as const, images: job.images ?? [], requestedCount: job.requestedCount ?? 1 }
+              ? { ...r, status: 'completed' as const, images: job.images ?? [], requestedCount: job.requestedCount ?? 1, retryCancelled: false }
               : r),
           selectedId: s.selectedId ?? req.id,
         }))

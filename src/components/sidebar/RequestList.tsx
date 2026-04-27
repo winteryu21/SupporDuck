@@ -112,6 +112,7 @@ export function RequestList({ filter }: RequestListProps) {
                   <span className={styles.spinner} />
                 )}
                 {status.label}
+                {req.retryCancelled && ' ⏳'}
               </span>
               {req.status === 'failed' && req.error && (
                 <p className={styles.errorReason} title={req.error}>{req.error}</p>
