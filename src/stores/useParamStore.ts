@@ -68,6 +68,7 @@ export type ParamState = {
   model: string
   n: number
   outputCompression: number
+  references: string[]
 
   setParam: <K extends keyof Omit<ParamState, 'setParam' | 'resetAll'>>(
     key: K,
@@ -88,6 +89,7 @@ const DEFAULTS: Omit<ParamState, 'setParam' | 'resetAll'> = {
   model: 'gpt-5.4-mini',
   n: 1,
   outputCompression: 90,
+  references: [],
 }
 
 /**
@@ -105,8 +107,9 @@ export const useParamStore = create<ParamState>()(
     {
       name: 'supporduck-params',
       partialize: (state) => {
-        // Persist only data fields, not functions
-        const { setParam: _s, resetAll: _r, ...data } = state
+        // Persist only data fields, not functions.
+        // Exclude references (base64 data too large for localStorage).
+        const { setParam: _s, resetAll: _r, references: _ref, ...data } = state
         return data
       },
     },

@@ -1,0 +1,99 @@
+/* ── Reference Images ────────────────────────────────── */
+
+.container {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* Thumbnail grid (same style as Gallery strip) */
+.thumbs {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.thumbWrapper {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  flex-shrink: 0;
+}
+
+.thumb {
+  width: 100%;
+  height: 100%;
+  border: 2px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--surface-1);
+}
+
+.thumbImg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.removeBtn {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-full);
+  background: var(--error);
+  color: white;
+  border: 2px solid var(--surface-0);
+  font-size: 10px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease-out);
+  z-index: 1;
+}
+
+.thumbWrapper:hover .removeBtn {
+  opacity: 1;
+}
+
+/* Dropzone */
+.dropzone {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1.5px dashed var(--border-subtle);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: all var(--duration-fast) var(--ease-out);
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.dropzone:hover {
+  border-color: var(--accent-solid);
+  color: var(--text-secondary);
+  background: hsla(240, 70%, 62%, 0.05);
+}
+
+.dropzoneActive {
+  border-color: var(--accent-solid);
+  background: hsla(240, 70%, 62%, 0.1);
+  color: var(--text-primary);
+}
+
+.dropzoneIcon {
+  font-size: 1rem;
+}
+
+.count {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  text-align: right;
+}

@@ -3,6 +3,7 @@ import { WorkspaceSelector } from './WorkspaceSelector.tsx'
 import { RequestList } from './RequestList.tsx'
 import { ParamPanel } from './ParamPanel.tsx'
 import { Gallery } from './Gallery.tsx'
+import { ReferenceImages } from './ReferenceImages.tsx'
 import { useRequestStore } from '../../stores/useRequestStore.ts'
 import { useParamStore, PARAM_OPTIONS, validateCustomSize } from '../../stores/useParamStore.ts'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
@@ -38,6 +39,7 @@ export function Sidebar() {
       mode: params.mode,
       background: params.background,
       ...(needsCompression && { outputCompression: params.outputCompression }),
+      ...(params.references.length > 0 && { references: params.references }),
       n: params.n,
       model: params.model,
     })
@@ -103,12 +105,7 @@ export function Sidebar() {
         </CollapsibleSection>
 
         <CollapsibleSection title="Reference Images" defaultOpen>
-          <div className={styles.dropzone}>
-            <span className={styles.dropzoneIcon}>📎</span>
-            <p className={styles.dropzoneText}>
-              Drag & drop or click to upload
-            </p>
-          </div>
+          <ReferenceImages />
         </CollapsibleSection>
 
         <CollapsibleSection title="Parameters">
