@@ -385,13 +385,17 @@ export const useRequestStore = create<RequestState>()(
     {
       name: 'supporduck-requests',
       partialize: (s) => ({
-        // Strip base64 image data to avoid localStorage quota (~5MB limit).
-        // Images are already saved to disk by the server and can be
-        // loaded via the history API using the filename.
-        requests: s.requests.map((r) => ({
-          ...r,
-          images: r.images.map((img) => ({ ...img, image: '' })),
-        })),
+        // Strip base64 image data and reference images to avoid
+        // localStorage quota (~5MB limit). Images are already saved
+        // to disk; references are only needed during the active request.
+        requests: s.requests.map((r) => {
+          const { references: _refs, ...cleanParams } = r.params
+          return {
+            ...r,
+            images: r.images.map((img) => ({ ...img, image: '' })),
+            params: cleanParams,
+          }
+        }),
         selectedId: s.selectedId,
         galleryView: null,  // Don't persist gallery selection
         galleryEntries: [],  // Don't persist gallery entries
