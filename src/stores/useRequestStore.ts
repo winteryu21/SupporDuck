@@ -388,7 +388,8 @@ export const useRequestStore = create<RequestState>()(
         // Strip base64 image data and reference images to avoid
         // localStorage quota (~5MB limit). Images are already saved
         // to disk; references are only needed during the active request.
-        requests: s.requests.map((r) => {
+        // Cap at 200 items — older history is available via Gallery (file-based).
+        requests: s.requests.slice(0, 200).map((r) => {
           const { references: _refs, ...cleanParams } = r.params
           return {
             ...r,

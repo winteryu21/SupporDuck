@@ -157,3 +157,20 @@
 .retryBtn:hover {
   color: var(--accent-solid);
 }
+
+.showMoreBtn {
+  width: 100%;
+  padding: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  text-align: center;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: color var(--duration-fast) var(--ease-out),
+              background-color var(--duration-fast) var(--ease-out);
+}
+
+.showMoreBtn:hover {
+  color: var(--text-primary);
+  background-color: var(--bg-hover);
+}

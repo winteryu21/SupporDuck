@@ -7,7 +7,7 @@ import { ReferenceImages } from './ReferenceImages.tsx'
 import { useRequestStore } from '../../stores/useRequestStore.ts'
 import { useParamStore, PARAM_OPTIONS, validateCustomSize } from '../../stores/useParamStore.ts'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
-import { useState } from 'react'
+import { useState, useCallback } from 'react'
 import styles from './Sidebar.module.css'
 
 /**
@@ -17,11 +17,16 @@ import styles from './Sidebar.module.css'
 export function Sidebar() {
   const addRequest = useRequestStore((s) => s.addRequest)
   const activeId = useWorkspaceStore((s) => s.activeId)
-  const params = useParamStore()
+  // Only subscribe to model (for the header select) — other params read on-demand
+  const model = useParamStore((s) => s.model)
+  const setParam = useParamStore((s) => s.setParam)
   const [prompt, setPrompt] = useState('')
 
-  const handleSubmit = () => {
+  /** Read params snapshot on submit — avoids subscribing to every param change. */
+  const handleSubmit = useCallback(() => {
     if (!prompt.trim()) return
+
+    const params = useParamStore.getState()
 
     // Resolve size: custom → WxH string
     let resolvedSize = params.size
@@ -43,7 +48,7 @@ export function Sidebar() {
       n: params.n,
       model: params.model,
     })
-  }
+  }, [prompt, activeId, addRequest])
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -60,8 +65,8 @@ export function Sidebar() {
         <h1 className={styles.title}>SupporDuck</h1>
         <select
           className={styles.modelSelect}
-          value={params.model}
-          onChange={(e) => params.setParam('model', e.target.value)}
+          value={model}
+          onChange={(e) => setParam('model', e.target.value)}
           aria-label="Model"
         >
           {PARAM_OPTIONS.model.map((opt) => (

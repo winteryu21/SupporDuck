@@ -1,5 +1,9 @@
+import { useState, useMemo, useCallback } from 'react'
 import { useRequestStore, type RequestItem } from '../../stores/useRequestStore.ts'
 import styles from './RequestList.module.css'
+
+/** Maximum finished items to display before truncation. */
+const MAX_VISIBLE_FINISHED = 50
 
 /** Truncate prompt text for display. */
 function truncatePrompt(text: string, maxLen = 36): string {
@@ -49,22 +53,36 @@ type RequestListProps = {
 
 /**
  * Displays a filtered list of generation requests in the sidebar.
+ * Uses granular selectors to minimize re-renders and caps visible
+ * finished items to avoid DOM overload.
  */
 export function RequestList({ filter }: RequestListProps) {
-  const {
-    requests,
-    cancelRequest,
-    retryRequest,
-    setGalleryView,
-    dismissRequest,
-  } = useRequestStore()
+  // Granular selectors — only re-render when these specific slices change
+  const requests = useRequestStore((s) => s.requests)
+  const cancelRequest = useRequestStore((s) => s.cancelRequest)
+  const retryRequest = useRequestStore((s) => s.retryRequest)
+  const setGalleryView = useRequestStore((s) => s.setGalleryView)
+  const dismissRequest = useRequestStore((s) => s.dismissRequest)
 
-  const filtered = filter === 'active'
-    ? requests.filter((r) => r.status === 'queued' || r.status === 'submitting' || r.status === 'generating')
-    : requests.filter((r) => r.status === 'completed' || r.status === 'failed')
+  const [showAll, setShowAll] = useState(false)
+
+  const filtered = useMemo(() => {
+    if (filter === 'active') {
+      return requests.filter((r) => r.status === 'queued' || r.status === 'submitting' || r.status === 'generating')
+    }
+    return requests.filter((r) => r.status === 'completed' || r.status === 'failed')
+  }, [requests, filter])
+
+  // Limit displayed items for finished list
+  const totalCount = filtered.length
+  const displayedItems = useMemo(() => {
+    if (filter === 'active' || showAll) return filtered
+    return filtered.slice(0, MAX_VISIBLE_FINISHED)
+  }, [filtered, filter, showAll])
+  const hiddenCount = totalCount - displayedItems.length
 
   /** Click a completed request → select its first image in the gallery. */
-  const handleCompletedClick = (req: RequestItem) => {
+  const handleCompletedClick = useCallback((req: RequestItem) => {
     if (req.status !== 'completed' || req.images.length === 0) return
     const img = req.images[0]
     setGalleryView({
@@ -75,7 +93,7 @@ export function RequestList({ filter }: RequestListProps) {
       createdAt: req.createdAt,
       params: req.params,
     })
-  }
+  }, [setGalleryView])
 
   if (filtered.length === 0) {
     return (
@@ -89,7 +107,7 @@ export function RequestList({ filter }: RequestListProps) {
 
   return (
     <div className={styles.list}>
-      {filtered.map((req) => {
+      {displayedItems.map((req) => {
         const status = getStatusInfo(req)
         const isClickable = req.status === 'completed'
 
@@ -157,6 +175,15 @@ export function RequestList({ filter }: RequestListProps) {
           </div>
         )
       })}
+      {hiddenCount > 0 && (
+        <button
+          className={styles.showMoreBtn}
+          type="button"
+          onClick={() => setShowAll(true)}
+        >
+          +{hiddenCount} more items
+        </button>
+      )}
     </div>
   )
 }

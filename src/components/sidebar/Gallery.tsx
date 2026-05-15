@@ -33,8 +33,10 @@ function entryToView(entry: HistoryEntry): GalleryView {
  */
 export function Gallery() {
   const activeId = useWorkspaceStore((s) => s.activeId)
-  const requests = useRequestStore((s) => s.requests)
-  const selectedId = useRequestStore((s) => s.selectedId)
+  // Only track completed count to trigger reload — NOT the full requests array
+  const completedCount = useRequestStore((s) =>
+    s.requests.reduce((n, r) => n + (r.status === 'completed' ? 1 : 0), 0),
+  )
   const galleryView = useRequestStore((s) => s.galleryView)
   const setGalleryView = useRequestStore((s) => s.setGalleryView)
   const setGalleryEntries = useRequestStore((s) => s.setGalleryEntries)
@@ -68,8 +70,8 @@ export function Gallery() {
    */
   const autoSelectLatest = useCallback((data: HistoryEntry[]) => {
     if (data.length === 0) return
-    const { selectedId: selId, galleryView: gv } = useRequestStore.getState()
-    if (selId || gv) return
+    const { galleryView: gv } = useRequestStore.getState()
+    if (gv) return
     setGalleryView(entryToView(data[0]))
   }, [setGalleryView])
 
@@ -79,22 +81,12 @@ export function Gallery() {
   }, [loadEntries, autoSelectLatest])
 
   // Reload when a request completes (new images to show)
-  const completedCount = requests.filter((r) => r.status === 'completed').length
   useEffect(() => {
     void loadEntries()
   }, [completedCount, loadEntries])
 
   /** Determine which filename is currently "selected" for highlighting. */
-  const getSelectedFilename = (): string | null => {
-    if (galleryView) return galleryView.filename
-    if (selectedId) {
-      const req = requests.find((r) => r.id === selectedId)
-      if (req?.images[0]?.filename) return req.images[0].filename
-    }
-    return null
-  }
-
-  const selectedFilename = getSelectedFilename()
+  const selectedFilename = galleryView?.filename ?? null
 
   // Auto-scroll to selected thumbnail
   useEffect(() => {
