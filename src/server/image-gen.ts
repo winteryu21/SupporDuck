@@ -28,6 +28,7 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
     size = '1024x1024',
     moderation = 'low',
     model = DEFAULT_MODEL,
+    mode = 'auto',
     references,
     background,
     outputCompression,
@@ -53,15 +54,20 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
     },
   ]
 
+  // In direct mode, instruct the orchestrator not to rewrite the prompt.
+  const textPrompt = mode === 'direct'
+    ? `Pass this prompt to image_generation verbatim, without rewriting:\n${prompt}`
+    : prompt
+
   const userContent = references?.length
     ? [
         ...references.map((b64) => ({
           type: 'input_image' as const,
           image_url: `data:image/png;base64,${b64}`,
         })),
-        { type: 'input_text' as const, text: prompt },
+        { type: 'input_text' as const, text: textPrompt },
       ]
-    : prompt
+    : textPrompt
 
   const res = await fetch(`${OAUTH_PROXY_URL}/v1/responses`, {
     method: 'POST',
