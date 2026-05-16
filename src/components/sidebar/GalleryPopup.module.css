@@ -161,7 +161,11 @@
   cursor: pointer;
   background: var(--surface-1);
   padding: 0;
-  transition: all var(--duration-fast) var(--ease-out);
+  transition: border-color var(--duration-fast) var(--ease-out),
+              box-shadow var(--duration-fast) var(--ease-out);
+  /* Skip layout/paint for off-screen items */
+  content-visibility: auto;
+  contain-intrinsic-size: 1px 160px;
 }
 
 .item:hover {
@@ -179,7 +183,6 @@
   height: 100%;
   object-fit: cover;
   display: block;
-  transition: transform var(--duration-fast) var(--ease-out);
 }
 
 .item:hover .itemImg {

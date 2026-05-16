@@ -5,7 +5,7 @@ import { apiLoadHistory, getImageUrl, type HistoryEntry } from '../../api/client
 import styles from './GalleryPopup.module.css'
 
 type SortMode = 'newest' | 'oldest'
-const PAGE_SIZE = 60
+const PAGE_SIZE = 30
 
 /**
  * Full-screen gallery popup with vertical-scrolling grid.
@@ -223,6 +223,7 @@ function GalleryItem({
         alt={promptText}
         className={styles.itemImg}
         loading="lazy"
+        decoding="async"
       />
       {/* Selected badge */}
       {isSelected && (
