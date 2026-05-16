@@ -54,6 +54,11 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
       ...(outputCompression !== undefined ? { output_compression: outputCompression } : {}),
     },
   ]
+  // In direct mode, wrap with a strong verbatim instruction in the
+  // user message itself, reinforcing the developer prompt.
+  const textPrompt = mode === 'direct'
+    ? `[VERBATIM MODE] Pass the entire prompt below to image_generation exactly as-is. Do not rewrite, translate, paraphrase, summarize, censor, or omit any part.\n\n${prompt}`
+    : prompt
 
   const userContent = references?.length
     ? [
@@ -61,9 +66,9 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
           type: 'input_image' as const,
           image_url: `data:image/png;base64,${b64}`,
         })),
-        { type: 'input_text' as const, text: prompt },
+        { type: 'input_text' as const, text: textPrompt },
       ]
-    : prompt
+    : textPrompt
 
   const res = await fetch(`${OAUTH_PROXY_URL}/v1/responses`, {
     method: 'POST',
@@ -89,5 +94,5 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
   }
 
   const result = await readImageStream(res)
-  return { ...result, textPrompt: prompt }
+  return { ...result, textPrompt }
 }
