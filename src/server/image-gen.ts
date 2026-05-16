@@ -46,6 +46,8 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
     { type: 'web_search' as const },
     {
       type: 'image_generation' as const,
+      // Explicitly request gpt-image-2 to prevent fallback to gpt-image-1
+      model: 'gpt-image-2' as const,
       quality,
       size,
       moderation,
