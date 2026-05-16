@@ -5,7 +5,6 @@ import { apiLoadHistory, getImageUrl, type HistoryEntry } from '../../api/client
 import styles from './GalleryPopup.module.css'
 
 type SortMode = 'newest' | 'oldest'
-const PAGE_SIZE = 30
 
 /**
  * Full-screen gallery popup with vertical-scrolling grid.
@@ -89,38 +88,6 @@ export function GalleryPopup({ onClose }: { onClose: () => void }) {
     onClose()
   }
 
-  // Incremental rendering — show PAGE_SIZE items at a time
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
-
-  // Reset visible count when filter/sort changes
-  useEffect(() => {
-    setVisibleCount(PAGE_SIZE)
-  }, [search, sort])
-
-  // Callback ref for the sentinel — observe once, load more on intersect.
-  // Using a callback ref avoids useEffect re-runs and is more efficient.
-  const sentinelCallback = useCallback(
-    (node: HTMLDivElement | null) => {
-      if (!node) return
-      const observer = new IntersectionObserver(
-        ([entry]) => {
-          if (entry?.isIntersecting) {
-            observer.disconnect()
-            setVisibleCount((prev) => prev + PAGE_SIZE)
-          }
-        },
-        { rootMargin: '400px' },
-      )
-      observer.observe(node)
-    },
-    [], // stable ref — PAGE_SIZE is a constant
-  )
-
-  const visibleEntries = useMemo(
-    () => filteredEntries.slice(0, visibleCount),
-    [filteredEntries, visibleCount],
-  )
-
   const selectedFilename = galleryView?.filename ?? null
 
   return (
@@ -168,7 +135,7 @@ export function GalleryPopup({ onClose }: { onClose: () => void }) {
             </p>
           )}
           <div className={styles.grid}>
-            {visibleEntries.map((entry) => (
+            {filteredEntries.map((entry) => (
               <GalleryItem
                 key={entry.filename}
                 entry={entry}
@@ -177,10 +144,6 @@ export function GalleryPopup({ onClose }: { onClose: () => void }) {
               />
             ))}
           </div>
-          {/* Sentinel for infinite scroll */}
-          {visibleCount < filteredEntries.length && (
-            <div ref={sentinelCallback} style={{ height: 1 }} />
-          )}
         </div>
 
         {/* ── Footer ── */}
@@ -223,7 +186,6 @@ function GalleryItem({
         alt={promptText}
         className={styles.itemImg}
         loading="lazy"
-        decoding="async"
       />
       {/* Selected badge */}
       {isSelected && (
