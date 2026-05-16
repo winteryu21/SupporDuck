@@ -78,7 +78,7 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
       ]
     : textPrompt
 
-  const devPrompt = buildDeveloperPrompt({ useQualityGuide, useStyleGuide })
+  const devPrompt = buildDeveloperPrompt({ mode, useQualityGuide, useStyleGuide })
 
   const res = await fetch(`${OAUTH_PROXY_URL}/v1/responses`, {
     method: 'POST',

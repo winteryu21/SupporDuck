@@ -23,8 +23,7 @@ export const DEVELOPER_PROMPT =
 export const QUALITY_GUIDE =
   'Quality guidelines: crisp details, clean lines, well-balanced composition, ' +
   'appropriate contrast and color. Avoid blur, noise, compression artifacts, ' +
-  'watermark, signature, cropped elements, duplicates. ' +
-  'Text and typography must be rendered with precise spelling, sharp edges, and no distortion.'
+  'watermark, signature, cropped elements, duplicates.'
 
 /**
  * Optional style handling add-on.
@@ -37,13 +36,24 @@ export const STYLE_GUIDE =
   'without imposing any stylistic bias. Do not default to photorealism unless the user asks for it.'
 
 /**
+ * Direct mode add-on.
+ * Injected into the developer prompt when mode === 'direct'.
+ */
+const DIRECT_ADDON =
+  'The user\'s prompt is already finalized. ' +
+  'Any reinterpretation, transformation, or modification is strictly prohibited. ' +
+  'Pass it to the image_generation tool exactly as-is.'
+
+/**
  * Build the full developer prompt by appending optional guides.
  */
 export function buildDeveloperPrompt(opts: {
+  mode?: 'auto' | 'direct'
   useQualityGuide?: boolean
   useStyleGuide?: boolean
 }): string {
   const parts = [DEVELOPER_PROMPT]
+  if (opts.mode === 'direct') parts.push(DIRECT_ADDON)
   if (opts.useQualityGuide) parts.push(QUALITY_GUIDE)
   if (opts.useStyleGuide) parts.push(STYLE_GUIDE)
   return parts.join(' ')
