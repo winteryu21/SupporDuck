@@ -1,10 +1,4 @@
 import { OAUTH_PROXY_URL, DEFAULT_MODEL } from './constants.ts'
-import {
-  GENERATE_DEVELOPER_PROMPT,
-  RESEARCH_SUFFIX,
-  AUTO_PROMPT_FIDELITY_SUFFIX,
-  DIRECT_PROMPT_FIDELITY_SUFFIX,
-} from './prompts.ts'
 import { readImageStream, type StreamResult } from './stream-parser.ts'
 
 export type GenerateParams = {
@@ -22,6 +16,10 @@ export type GenerateParams = {
 /**
  * Generate an image using the OpenAI Responses API via OAuth proxy.
  * Returns the base64 image, usage stats, and revised prompt.
+ *
+ * The request is kept minimal — only the user's prompt is sent.
+ * No developer prompts or suffix injections; the image model
+ * handles quality and safety on its own.
  */
 export async function generateImage(params: GenerateParams): Promise<StreamResult> {
   const {
@@ -30,7 +28,6 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
     size = '1024x1024',
     moderation = 'low',
     model = DEFAULT_MODEL,
-    mode = 'auto',
     references,
     background,
     outputCompression,
@@ -56,19 +53,15 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
     },
   ]
 
-  const textPrompt = mode === 'direct'
-    ? `Generate an image with this exact prompt, no modifications: ${prompt}${DIRECT_PROMPT_FIDELITY_SUFFIX}`
-    : `Generate an image: ${prompt}${RESEARCH_SUFFIX}${AUTO_PROMPT_FIDELITY_SUFFIX}`
-
   const userContent = references?.length
     ? [
         ...references.map((b64) => ({
           type: 'input_image' as const,
           image_url: `data:image/png;base64,${b64}`,
         })),
-        { type: 'input_text' as const, text: textPrompt },
+        { type: 'input_text' as const, text: prompt },
       ]
-    : textPrompt
+    : prompt
 
   const res = await fetch(`${OAUTH_PROXY_URL}/v1/responses`, {
     method: 'POST',
@@ -79,7 +72,6 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
     body: JSON.stringify({
       model,
       input: [
-        { role: 'developer', content: GENERATE_DEVELOPER_PROMPT },
         { role: 'user', content: userContent },
       ],
       tools,
@@ -94,5 +86,5 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
   }
 
   const result = await readImageStream(res)
-  return { ...result, textPrompt }
+  return { ...result, textPrompt: prompt }
 }
