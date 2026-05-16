@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
 import { useRequestStore, type GalleryView } from '../../stores/useRequestStore.ts'
-import { apiLoadHistory, getImageUrl, type HistoryEntry } from '../../api/client.ts'
+import { apiLoadHistory, getThumbUrl, type HistoryEntry } from '../../api/client.ts'
 import { GalleryPopup } from './GalleryPopup.tsx'
 import styles from './Gallery.module.css'
 
@@ -123,7 +123,7 @@ export function Gallery() {
       <div className={styles.wrapper}>
         <div className={styles.grid} ref={gridRef}>
           {entries.map((entry) => {
-            const thumbUrl = getImageUrl(entry.workspaceId, entry.filename)
+            const thumbUrl = getThumbUrl(entry.workspaceId, entry.filename)
             const isSelected = selectedFilename === entry.filename
 
             return (

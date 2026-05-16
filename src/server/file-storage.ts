@@ -1,9 +1,12 @@
 import { mkdir, writeFile, readdir, readFile } from 'fs/promises'
+import { existsSync } from 'fs'
 import { randomBytes } from 'crypto'
 import { join } from 'path'
 import { homedir } from 'os'
+import sharp from 'sharp'
 
 const BASE_DIR = join(homedir(), '.supporduck', 'generated')
+const THUMB_SIZE = 256
 
 /**
  * Get the storage directory for a workspace (or scratchpad).
@@ -54,7 +57,33 @@ export type SaveImageOpts = {
 }
 
 /**
+ * Generate a WebP thumbnail for the given image buffer.
+ * Returns the thumbnail buffer, or null on failure.
+ */
+async function generateThumbnail(imgBuffer: Buffer): Promise<Buffer | null> {
+  try {
+    return await sharp(imgBuffer)
+      .resize(THUMB_SIZE, THUMB_SIZE, { fit: 'cover' })
+      .webp({ quality: 70 })
+      .toBuffer()
+  } catch (e) {
+    console.warn('[storage] Thumbnail generation failed:', e)
+    return null
+  }
+}
+
+/**
+ * Get the thumbnail filename for a given image filename.
+ */
+export function getThumbFilename(filename: string): string {
+  const dot = filename.lastIndexOf('.')
+  const base = dot > 0 ? filename.substring(0, dot) : filename
+  return `${base}_thumb.webp`
+}
+
+/**
  * Save a generated image and its metadata sidecar JSON.
+ * Also generates a WebP thumbnail for gallery display.
  */
 export async function saveGeneratedImage(
   b64: string,
@@ -68,7 +97,14 @@ export async function saveGeneratedImage(
   const filename = `${Date.now()}_${rand}.${format}`
   const filepath = join(dir, filename)
 
-  await writeFile(filepath, Buffer.from(b64, 'base64'))
+  const imgBuffer = Buffer.from(b64, 'base64')
+  await writeFile(filepath, imgBuffer)
+
+  // Generate thumbnail (non-blocking — don't await to keep save fast)
+  const thumbPath = join(dir, getThumbFilename(filename))
+  generateThumbnail(imgBuffer).then(async (thumb) => {
+    if (thumb) await writeFile(thumbPath, thumb)
+  })
 
   const meta: ImageMeta = {
     filename,
@@ -129,4 +165,58 @@ export async function loadHistory(workspaceId: string | null): Promise<ImageMeta
  */
 export function getImagePath(workspaceId: string | null, filename: string): string {
   return join(getWorkspaceDir(workspaceId), filename)
+}
+
+/**
+ * Generate thumbnails for all existing images that don't have one.
+ * Called once at server startup.
+ */
+export async function migrateExistingThumbnails(): Promise<void> {
+  try {
+    const wsEntries = await readdir(BASE_DIR)
+    let total = 0
+    let generated = 0
+
+    for (const wsDir of wsEntries) {
+      const dir = join(BASE_DIR, wsDir)
+      let files: string[]
+      try {
+        files = await readdir(dir)
+      } catch {
+        continue
+      }
+
+      // Find image files (exclude thumbs and json)
+      const imageFiles = files.filter((f) =>
+        !f.includes('_thumb.') &&
+        !f.endsWith('.json') &&
+        (f.endsWith('.png') || f.endsWith('.jpg') || f.endsWith('.jpeg') || f.endsWith('.webp')),
+      )
+
+      const existingThumbs = new Set(files.filter((f) => f.includes('_thumb.')))
+
+      for (const img of imageFiles) {
+        const thumbName = getThumbFilename(img)
+        if (existingThumbs.has(thumbName)) continue
+
+        total++
+        try {
+          const imgBuffer = await readFile(join(dir, img))
+          const thumb = await generateThumbnail(imgBuffer)
+          if (thumb) {
+            await writeFile(join(dir, thumbName), thumb)
+            generated++
+          }
+        } catch {
+          // Skip files that can't be processed
+        }
+      }
+    }
+
+    if (total > 0) {
+      console.log(`[storage] Thumbnail migration: ${generated}/${total} generated`)
+    }
+  } catch {
+    // BASE_DIR doesn't exist yet — nothing to migrate
+  }
 }

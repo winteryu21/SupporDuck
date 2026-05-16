@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
 import { useRequestStore, type GalleryView } from '../../stores/useRequestStore.ts'
-import { apiLoadHistory, getImageUrl, type HistoryEntry } from '../../api/client.ts'
+import { apiLoadHistory, getThumbUrl, type HistoryEntry } from '../../api/client.ts'
 import styles from './GalleryPopup.module.css'
 
 type SortMode = 'newest' | 'oldest'
@@ -172,7 +172,7 @@ function GalleryItem({
   isSelected: boolean
   onSelect: () => void
 }) {
-  const thumbUrl = getImageUrl(entry.workspaceId, entry.filename)
+  const thumbUrl = getThumbUrl(entry.workspaceId, entry.filename)
   const promptText = entry.userPrompt || entry.prompt
   const resolution = entry.size || 'auto'
 
@@ -186,6 +186,7 @@ function GalleryItem({
         alt={promptText}
         className={styles.itemImg}
         loading="lazy"
+        decoding="async"
       />
       {/* Selected badge */}
       {isSelected && (

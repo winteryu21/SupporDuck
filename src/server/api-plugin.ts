@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'http'
 import type { Plugin } from 'vite'
 import { generateImage } from './image-gen.ts'
-import { saveGeneratedImage, loadHistory, getImagePath } from './file-storage.ts'
+import { saveGeneratedImage, loadHistory, getImagePath, getThumbFilename, migrateExistingThumbnails } from './file-storage.ts'
 import { classifyError } from './classify.ts'
 import { startOAuthProxy } from './oauth-proxy.ts'
 import { OAUTH_PROXY_PORT } from './constants.ts'
@@ -188,6 +188,9 @@ export function apiPlugin(): Plugin {
       // Start OAuth proxy child process
       startOAuthProxy(OAUTH_PROXY_PORT)
 
+      // Generate thumbnails for existing images (runs in background)
+      migrateExistingThumbnails()
+
       // ── Static image & metadata serving ────────────────────────────
       // Serves generated images and their JSON sidecars from disk.
       // URL: /images/{workspaceId}/{filename}
@@ -222,6 +225,18 @@ export function apiPlugin(): Plugin {
           return
         }
 
+        // Thumbnail request: ?thumb
+        if (query === 'thumb') {
+          const thumbName = getThumbFilename(filename)
+          const thumbPath = getImagePath(workspaceId, thumbName)
+          if (existsSync(thumbPath)) {
+            res.writeHead(200, { 'Content-Type': 'image/webp', 'Cache-Control': 'public, max-age=31536000, immutable' })
+            createReadStream(thumbPath).pipe(res)
+            return
+          }
+          // Fallback: serve original if no thumbnail exists yet
+        }
+
         const filepath = getImagePath(workspaceId, filename)
         if (!existsSync(filepath)) {
           json(res, 404, { error: 'Image not found' })
@@ -232,7 +247,7 @@ export function apiPlugin(): Plugin {
         const mime = ext === 'jpeg' || ext === 'jpg' ? 'image/jpeg'
           : ext === 'webp' ? 'image/webp'
           : 'image/png'
-        res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'no-store' })
+        res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'public, max-age=31536000, immutable' })
         createReadStream(filepath).pipe(res)
       })
 

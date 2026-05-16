@@ -134,6 +134,14 @@ export function getImageUrl(workspaceId: string | null, filename: string): strin
 }
 
 /**
+ * Get the thumbnail URL for a generated image (256px WebP).
+ * Falls back to the original if no thumbnail exists.
+ */
+export function getThumbUrl(workspaceId: string | null, filename: string): string {
+  return `${getImageUrl(workspaceId, filename)}?thumb`
+}
+
+/**
  * Fetch the JSON sidecar metadata for a generated image.
  */
 export async function apiLoadImageMeta(
