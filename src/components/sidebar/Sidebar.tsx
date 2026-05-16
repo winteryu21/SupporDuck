@@ -67,28 +67,30 @@ export function Sidebar() {
       <div className={styles.header}>
         <span className={styles.logo}>🦆</span>
         <h1 className={styles.title}>SupporDuck</h1>
-        <select
-          className={styles.modelSelect}
-          value={imageModel}
-          onChange={(e) => setParam('imageModel', e.target.value)}
-          aria-label="Image Model"
-          title="Image generation model"
-        >
-          {PARAM_OPTIONS.imageModel.map((opt) => (
-            <option key={opt.value} value={opt.value}>{opt.label}</option>
-          ))}
-        </select>
-        <select
-          className={styles.modelSelect}
-          value={model}
-          onChange={(e) => setParam('model', e.target.value)}
-          aria-label="Orchestrator Model"
-          title="Orchestrator LLM"
-        >
-          {PARAM_OPTIONS.model.map((opt) => (
-            <option key={opt.value} value={opt.value}>{opt.label}</option>
-          ))}
-        </select>
+        <div className={styles.modelSelects}>
+          <select
+            className={styles.modelSelect}
+            value={imageModel}
+            onChange={(e) => setParam('imageModel', e.target.value)}
+            aria-label="Image Model"
+            title="Image generation model"
+          >
+            {PARAM_OPTIONS.imageModel.map((opt) => (
+              <option key={opt.value} value={opt.value}>{opt.label}</option>
+            ))}
+          </select>
+          <select
+            className={styles.modelSelect}
+            value={model}
+            onChange={(e) => setParam('model', e.target.value)}
+            aria-label="Orchestrator Model"
+            title="Orchestrator LLM"
+          >
+            {PARAM_OPTIONS.model.map((opt) => (
+              <option key={opt.value} value={opt.value}>{opt.label}</option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {/* ── Workspace selector (always visible) ── */}

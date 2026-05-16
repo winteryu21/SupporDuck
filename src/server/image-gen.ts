@@ -32,7 +32,7 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
     size = '1024x1024',
     moderation = 'low',
     model = DEFAULT_MODEL,
-    imageModel = 'gpt-image-2',
+    imageModel = 'auto',
     mode = 'auto',
     references,
     background,
@@ -51,7 +51,8 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
     { type: 'web_search' as const },
     {
       type: 'image_generation' as const,
-      model: imageModel as 'gpt-image-2',
+      // 'auto' → omit model field, let the server pick the default
+      ...(imageModel && imageModel !== 'auto' ? { model: imageModel } : {}),
       quality,
       size,
       moderation,

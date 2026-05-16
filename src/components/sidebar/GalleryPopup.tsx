@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
 import { useRequestStore, type GalleryView } from '../../stores/useRequestStore.ts'
 import { apiLoadHistory, getImageUrl, type HistoryEntry } from '../../api/client.ts'
@@ -91,28 +91,30 @@ export function GalleryPopup({ onClose }: { onClose: () => void }) {
 
   // Incremental rendering — show PAGE_SIZE items at a time
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
-  const sentinelRef = useRef<HTMLDivElement>(null)
 
   // Reset visible count when filter/sort changes
   useEffect(() => {
     setVisibleCount(PAGE_SIZE)
   }, [search, sort])
 
-  // IntersectionObserver: load more when sentinel enters viewport
-  useEffect(() => {
-    const el = sentinelRef.current
-    if (!el) return
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]?.isIntersecting) {
-          setVisibleCount((prev) => Math.min(prev + PAGE_SIZE, filteredEntries.length))
-        }
-      },
-      { rootMargin: '200px' },
-    )
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [filteredEntries.length])
+  // Callback ref for the sentinel — observe once, load more on intersect.
+  // Using a callback ref avoids useEffect re-runs and is more efficient.
+  const sentinelCallback = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (!node) return
+      const observer = new IntersectionObserver(
+        ([entry]) => {
+          if (entry?.isIntersecting) {
+            observer.disconnect()
+            setVisibleCount((prev) => prev + PAGE_SIZE)
+          }
+        },
+        { rootMargin: '400px' },
+      )
+      observer.observe(node)
+    },
+    [], // stable ref — PAGE_SIZE is a constant
+  )
 
   const visibleEntries = useMemo(
     () => filteredEntries.slice(0, visibleCount),
@@ -177,7 +179,7 @@ export function GalleryPopup({ onClose }: { onClose: () => void }) {
           </div>
           {/* Sentinel for infinite scroll */}
           {visibleCount < filteredEntries.length && (
-            <div ref={sentinelRef} style={{ height: 1 }} />
+            <div ref={sentinelCallback} style={{ height: 1 }} />
           )}
         </div>
 

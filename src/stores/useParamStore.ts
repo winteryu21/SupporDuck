@@ -46,6 +46,7 @@ export const PARAM_OPTIONS = {
     { value: 'gpt-5.5', label: 'gpt-5.5' },
   ],
   imageModel: [
+    { value: 'auto', label: 'Auto' },
     { value: 'gpt-image-2', label: 'gpt-image-2' },
     { value: 'gpt-image-1.5', label: 'gpt-image-1.5' },
     { value: 'gpt-image-1', label: 'gpt-image-1' },
@@ -97,7 +98,7 @@ const DEFAULTS: Omit<ParamState, 'setParam' | 'resetAll'> = {
   moderation: 'auto',
   mode: 'auto',
   model: 'gpt-5.4-mini',
-  imageModel: 'gpt-image-2',
+  imageModel: 'auto',
   n: 1,
   outputCompression: 90,
   references: [],
