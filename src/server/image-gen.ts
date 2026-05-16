@@ -92,5 +92,5 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
   }
 
   const result = await readImageStream(res)
-  return { ...result, textPrompt: prompt }
+  return { ...result, textPrompt }
 }
