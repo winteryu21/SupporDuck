@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'http'
 import type { Plugin } from 'vite'
 import { generateImage } from './image-gen.ts'
-import { saveGeneratedImage, loadHistory, getImagePath, getThumbFilename, migrateExistingThumbnails } from './file-storage.ts'
+import { saveGeneratedImage, loadHistory, getImagePath, getMetaPath, getThumbPath, migrateExistingThumbnails } from './file-storage.ts'
 import { classifyError } from './classify.ts'
 import { startOAuthProxy } from './oauth-proxy.ts'
 import { OAUTH_PROXY_PORT } from './constants.ts'
@@ -215,7 +215,10 @@ export function apiPlugin(): Plugin {
 
         // Metadata sidecar request: ?meta
         if (query === 'meta') {
-          const metaPath = getImagePath(workspaceId, `${filename}.json`)
+          // Try .meta/ subdirectory first, then legacy root
+          const newMetaPath = getMetaPath(workspaceId, filename)
+          const legacyMetaPath = getImagePath(workspaceId, `${filename}.json`)
+          const metaPath = existsSync(newMetaPath) ? newMetaPath : legacyMetaPath
           if (!existsSync(metaPath)) {
             json(res, 404, { error: 'Metadata not found' })
             return
@@ -227,8 +230,7 @@ export function apiPlugin(): Plugin {
 
         // Thumbnail request: ?thumb
         if (query === 'thumb') {
-          const thumbName = getThumbFilename(filename)
-          const thumbPath = getImagePath(workspaceId, thumbName)
+          const thumbPath = getThumbPath(workspaceId, filename)
           if (existsSync(thumbPath)) {
             res.writeHead(200, { 'Content-Type': 'image/webp', 'Cache-Control': 'public, max-age=31536000, immutable' })
             createReadStream(thumbPath).pipe(res)

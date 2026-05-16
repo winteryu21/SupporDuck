@@ -1,4 +1,4 @@
-import { mkdir, writeFile, readdir, readFile } from 'fs/promises'
+import { mkdir, writeFile, readdir, readFile, rename } from 'fs/promises'
 import { existsSync } from 'fs'
 import { randomBytes } from 'crypto'
 import { join } from 'path'
@@ -7,6 +7,8 @@ import sharp from 'sharp'
 
 const BASE_DIR = join(homedir(), '.supporduck', 'generated')
 const THUMB_SIZE = 256
+const META_SUBDIR = '.meta'
+const THUMB_SUBDIR = '.thumbs'
 
 /**
  * Get the storage directory for a workspace (or scratchpad).
@@ -84,13 +86,24 @@ export function getThumbFilename(filename: string): string {
 /**
  * Save a generated image and its metadata sidecar JSON.
  * Also generates a WebP thumbnail for gallery display.
+ *
+ * Directory layout:
+ *   {workspaceDir}/{filename}          — original image
+ *   {workspaceDir}/.meta/{filename}.json  — metadata sidecar
+ *   {workspaceDir}/.thumbs/{thumbName}    — 256px WebP thumbnail
  */
 export async function saveGeneratedImage(
   b64: string,
   opts: SaveImageOpts,
 ): Promise<ImageMeta> {
   const dir = getWorkspaceDir(opts.workspaceId)
-  await mkdir(dir, { recursive: true })
+  const metaDir = join(dir, META_SUBDIR)
+  const thumbDir = join(dir, THUMB_SUBDIR)
+  await Promise.all([
+    mkdir(dir, { recursive: true }),
+    mkdir(metaDir, { recursive: true }),
+    mkdir(thumbDir, { recursive: true }),
+  ])
 
   const format = opts.format ?? 'png'
   const rand = randomBytes(4).toString('hex')
@@ -101,7 +114,7 @@ export async function saveGeneratedImage(
   await writeFile(filepath, imgBuffer)
 
   // Generate thumbnail (non-blocking — don't await to keep save fast)
-  const thumbPath = join(dir, getThumbFilename(filename))
+  const thumbPath = join(thumbDir, getThumbFilename(filename))
   generateThumbnail(imgBuffer).then(async (thumb) => {
     if (thumb) await writeFile(thumbPath, thumb)
   })
@@ -127,7 +140,7 @@ export async function saveGeneratedImage(
     responseId: opts.responseId,
   }
 
-  await writeFile(`${filepath}.json`, JSON.stringify(meta, null, 2))
+  await writeFile(join(metaDir, `${filename}.json`), JSON.stringify(meta, null, 2))
 
   return meta
 }
@@ -135,29 +148,51 @@ export async function saveGeneratedImage(
 /**
  * Load history for a workspace (or scratchpad).
  * Returns metadata entries sorted by creation time (newest first).
+ * Reads from .meta/ subdirectory, with fallback to root for legacy files.
  */
 export async function loadHistory(workspaceId: string | null): Promise<ImageMeta[]> {
   const dir = getWorkspaceDir(workspaceId)
+  const metaDir = join(dir, META_SUBDIR)
 
+  const entries: ImageMeta[] = []
+
+  // Read from .meta/ subdirectory (new layout)
   try {
-    const files = await readdir(dir)
+    const files = await readdir(metaDir)
     const jsonFiles = files.filter((f) => f.endsWith('.json'))
-
-    const entries: ImageMeta[] = []
     for (const jf of jsonFiles) {
       try {
-        const raw = await readFile(join(dir, jf), 'utf-8')
+        const raw = await readFile(join(metaDir, jf), 'utf-8')
         entries.push(JSON.parse(raw) as ImageMeta)
       } catch {
         // Skip corrupted metadata files
       }
     }
+  } catch {
+    // .meta/ doesn't exist yet
+  }
 
-    return entries.sort((a, b) => b.createdAt - a.createdAt)
+  // Fallback: read legacy JSON files from root directory
+  try {
+    const files = await readdir(dir)
+    const legacyJsonFiles = files.filter((f) => f.endsWith('.json'))
+    const existingFilenames = new Set(entries.map((e) => e.filename))
+    for (const jf of legacyJsonFiles) {
+      try {
+        const raw = await readFile(join(dir, jf), 'utf-8')
+        const meta = JSON.parse(raw) as ImageMeta
+        if (!existingFilenames.has(meta.filename)) {
+          entries.push(meta)
+        }
+      } catch {
+        // Skip corrupted metadata files
+      }
+    }
   } catch {
     // Directory doesn't exist yet
-    return []
   }
+
+  return entries.sort((a, b) => b.createdAt - a.createdAt)
 }
 
 /**
@@ -168,17 +203,41 @@ export function getImagePath(workspaceId: string | null, filename: string): stri
 }
 
 /**
- * Generate thumbnails for all existing images that don't have one.
+ * Get the file path for a metadata sidecar JSON.
+ */
+export function getMetaPath(workspaceId: string | null, filename: string): string {
+  const dir = getWorkspaceDir(workspaceId)
+  return join(dir, META_SUBDIR, `${filename}.json`)
+}
+
+/**
+ * Get the file path for a thumbnail.
+ */
+export function getThumbPath(workspaceId: string | null, filename: string): string {
+  const dir = getWorkspaceDir(workspaceId)
+  return join(dir, THUMB_SUBDIR, getThumbFilename(filename))
+}
+
+/**
+ * Migrate existing files to the new directory layout:
+ * - Move {filename}.json → .meta/{filename}.json
+ * - Move {filename}_thumb.webp → .thumbs/{filename}_thumb.webp
+ * - Generate missing thumbnails
+ *
  * Called once at server startup.
  */
 export async function migrateExistingThumbnails(): Promise<void> {
   try {
     const wsEntries = await readdir(BASE_DIR)
-    let total = 0
-    let generated = 0
+    let movedMeta = 0
+    let movedThumbs = 0
+    let generatedThumbs = 0
 
     for (const wsDir of wsEntries) {
       const dir = join(BASE_DIR, wsDir)
+      const metaDir = join(dir, META_SUBDIR)
+      const thumbDir = join(dir, THUMB_SUBDIR)
+
       let files: string[]
       try {
         files = await readdir(dir)
@@ -186,26 +245,65 @@ export async function migrateExistingThumbnails(): Promise<void> {
         continue
       }
 
-      // Find image files (exclude thumbs and json)
+      // Ensure subdirectories exist
+      await mkdir(metaDir, { recursive: true })
+      await mkdir(thumbDir, { recursive: true })
+
+      // Move legacy JSON sidecars to .meta/
+      const jsonFiles = files.filter((f) => f.endsWith('.json'))
+      for (const jf of jsonFiles) {
+        const src = join(dir, jf)
+        const dst = join(metaDir, jf)
+        if (!existsSync(dst)) {
+          try {
+            await rename(src, dst)
+            movedMeta++
+          } catch {
+            // Skip if move fails
+          }
+        }
+      }
+
+      // Move legacy thumbs to .thumbs/
+      const thumbFiles = files.filter((f) => f.includes('_thumb.'))
+      for (const tf of thumbFiles) {
+        const src = join(dir, tf)
+        const dst = join(thumbDir, tf)
+        if (!existsSync(dst)) {
+          try {
+            await rename(src, dst)
+            movedThumbs++
+          } catch {
+            // Skip if move fails
+          }
+        }
+      }
+
+      // Generate missing thumbnails
       const imageFiles = files.filter((f) =>
         !f.includes('_thumb.') &&
         !f.endsWith('.json') &&
         (f.endsWith('.png') || f.endsWith('.jpg') || f.endsWith('.jpeg') || f.endsWith('.webp')),
       )
 
-      const existingThumbs = new Set(files.filter((f) => f.includes('_thumb.')))
+      // Re-read .thumbs/ after moving
+      let existingThumbs: Set<string>
+      try {
+        existingThumbs = new Set(await readdir(thumbDir))
+      } catch {
+        existingThumbs = new Set()
+      }
 
       for (const img of imageFiles) {
         const thumbName = getThumbFilename(img)
         if (existingThumbs.has(thumbName)) continue
 
-        total++
         try {
           const imgBuffer = await readFile(join(dir, img))
           const thumb = await generateThumbnail(imgBuffer)
           if (thumb) {
-            await writeFile(join(dir, thumbName), thumb)
-            generated++
+            await writeFile(join(thumbDir, thumbName), thumb)
+            generatedThumbs++
           }
         } catch {
           // Skip files that can't be processed
@@ -213,8 +311,11 @@ export async function migrateExistingThumbnails(): Promise<void> {
       }
     }
 
-    if (total > 0) {
-      console.log(`[storage] Thumbnail migration: ${generated}/${total} generated`)
+    if (movedMeta + movedThumbs + generatedThumbs > 0) {
+      console.log(
+        `[storage] Migration: ${movedMeta} meta moved, ` +
+        `${movedThumbs} thumbs moved, ${generatedThumbs} thumbs generated`,
+      )
     }
   } catch {
     // BASE_DIR doesn't exist yet — nothing to migrate
