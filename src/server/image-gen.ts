@@ -1,4 +1,5 @@
 import { OAUTH_PROXY_URL, DEFAULT_MODEL } from './constants.ts'
+import { DEVELOPER_PROMPT } from './prompts.ts'
 import { readImageStream, type StreamResult } from './stream-parser.ts'
 
 export type GenerateParams = {
@@ -17,9 +18,9 @@ export type GenerateParams = {
  * Generate an image using the OpenAI Responses API via OAuth proxy.
  * Returns the base64 image, usage stats, and revised prompt.
  *
- * The request is kept minimal — only the user's prompt is sent.
- * No developer prompts or suffix injections; the image model
- * handles quality and safety on its own.
+ * A minimal developer prompt constrains the orchestrator to always
+ * call the tool and never refuse. No quality, style, or prompt
+ * rewriting instructions are injected.
  */
 export async function generateImage(params: GenerateParams): Promise<StreamResult> {
   const {
@@ -78,6 +79,7 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
     body: JSON.stringify({
       model,
       input: [
+        { role: 'developer', content: DEVELOPER_PROMPT },
         { role: 'user', content: userContent },
       ],
       tools,
