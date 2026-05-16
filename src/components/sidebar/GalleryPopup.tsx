@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
 import { useRequestStore, type GalleryView } from '../../stores/useRequestStore.ts'
 import { apiLoadHistory, getThumbUrl, type HistoryEntry } from '../../api/client.ts'
@@ -6,14 +6,14 @@ import styles from './GalleryPopup.module.css'
 
 type SortMode = 'newest' | 'oldest'
 
+const COLS = 6
+const GAP = 12  // --space-3
+const BUFFER_ROWS = 3  // extra rows above/below viewport
+
 /**
- * Full-screen gallery popup with vertical-scrolling grid.
- * Features:
- * - Search by prompt text
- * - Sort by newest/oldest
- * - Hover: inner shadow + border + prompt/resolution overlay
- * - Selected item: accent border + "선택됨" badge
- * - ESC to close
+ * Full-screen gallery popup with virtual-scrolling grid.
+ * Only renders rows visible in the viewport + a small buffer,
+ * keeping DOM node count constant regardless of total items.
  */
 export function GalleryPopup({ onClose }: { onClose: () => void }) {
   const activeId = useWorkspaceStore((s) => s.activeId)
@@ -24,6 +24,12 @@ export function GalleryPopup({ onClose }: { onClose: () => void }) {
   const [loading, setLoading] = useState(false)
   const [search, setSearch] = useState('')
   const [sort, setSort] = useState<SortMode>('newest')
+
+  // Virtual scroll state
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const [scrollTop, setScrollTop] = useState(0)
+  const [containerHeight, setContainerHeight] = useState(0)
+  const [itemSize, setItemSize] = useState(0) // item height (square) including gap
 
   /** Load history entries. */
   const loadEntries = useCallback(async () => {
@@ -51,6 +57,35 @@ export function GalleryPopup({ onClose }: { onClose: () => void }) {
     return () => window.removeEventListener('keydown', handleKey)
   }, [onClose])
 
+  // Measure container and compute item size
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+
+    const measure = () => {
+      const w = el.clientWidth
+      const h = el.clientHeight
+      // item width = (container - padding*2 - gaps) / cols
+      // padding: var(--space-5) = 20px each side
+      const contentWidth = w - 40
+      const cellWidth = (contentWidth - GAP * (COLS - 1)) / COLS
+      setItemSize(cellWidth + GAP) // row height = cell height + gap
+      setContainerHeight(h)
+    }
+
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  // Track scroll position
+  const handleScroll = useCallback(() => {
+    if (scrollRef.current) {
+      setScrollTop(scrollRef.current.scrollTop)
+    }
+  }, [])
+
   /** Filtered + sorted entries. */
   const filteredEntries = useMemo(() => {
     let result = entries
@@ -67,6 +102,26 @@ export function GalleryPopup({ onClose }: { onClose: () => void }) {
     }
     return result
   }, [entries, search, sort])
+
+  // Virtual scroll calculations
+  const totalRows = Math.ceil(filteredEntries.length / COLS)
+  const totalHeight = itemSize > 0 ? totalRows * itemSize - GAP : 0 // subtract last gap
+
+  const startRow = itemSize > 0
+    ? Math.max(0, Math.floor(scrollTop / itemSize) - BUFFER_ROWS)
+    : 0
+  const endRow = itemSize > 0
+    ? Math.min(totalRows, Math.ceil((scrollTop + containerHeight) / itemSize) + BUFFER_ROWS)
+    : 0
+
+  // Slice only the visible entries
+  const visibleEntries = useMemo(() => {
+    const startIdx = startRow * COLS
+    const endIdx = endRow * COLS
+    return filteredEntries.slice(startIdx, endIdx)
+  }, [filteredEntries, startRow, endRow])
+
+  const topOffset = startRow * itemSize
 
   /** Handle image click — select and close. */
   const handleSelect = (entry: HistoryEntry) => {
@@ -124,8 +179,12 @@ export function GalleryPopup({ onClose }: { onClose: () => void }) {
           </div>
         </div>
 
-        {/* ── Grid ── */}
-        <div className={styles.gridContainer}>
+        {/* ── Virtual Grid ── */}
+        <div
+          className={styles.gridContainer}
+          ref={scrollRef}
+          onScroll={handleScroll}
+        >
           {loading && entries.length === 0 && (
             <p className={styles.empty}>Loading...</p>
           )}
@@ -134,16 +193,28 @@ export function GalleryPopup({ onClose }: { onClose: () => void }) {
               {search ? 'No matching images' : 'No images yet'}
             </p>
           )}
-          <div className={styles.grid}>
-            {filteredEntries.map((entry) => (
-              <GalleryItem
-                key={entry.filename}
-                entry={entry}
-                isSelected={selectedFilename === entry.filename}
-                onSelect={() => handleSelect(entry)}
-              />
-            ))}
-          </div>
+          {filteredEntries.length > 0 && (
+            <div style={{ height: totalHeight, position: 'relative' }}>
+              <div
+                className={styles.grid}
+                style={{
+                  position: 'absolute',
+                  top: topOffset,
+                  left: 0,
+                  right: 0,
+                }}
+              >
+                {visibleEntries.map((entry) => (
+                  <GalleryItem
+                    key={entry.filename}
+                    entry={entry}
+                    isSelected={selectedFilename === entry.filename}
+                    onSelect={() => handleSelect(entry)}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* ── Footer ── */}
