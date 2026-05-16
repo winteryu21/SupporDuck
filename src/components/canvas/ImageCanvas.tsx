@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import { useRequestStore, type RequestItem, type GalleryView } from '../../stores/useRequestStore.ts'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
 import { getImageUrl, type GeneratedImage } from '../../api/client.ts'
+import { ImageInfoPanel } from './ImageInfoPanel.tsx'
 import styles from './ImageCanvas.module.css'
 
 /**
@@ -75,6 +76,7 @@ function GalleryImageViewer({ view }: { view: GalleryView }) {
   const params = view.params
   const format = params.outputCompression !== undefined ? 'JPEG' : 'PNG'
   const viewportRef = useRef<HTMLDivElement>(null)
+  const [showInfo, setShowInfo] = useState(false)
 
   // Wheel navigation: scroll up/down → prev/next gallery image
   useEffect(() => {
@@ -102,6 +104,9 @@ function GalleryImageViewer({ view }: { view: GalleryView }) {
             a.click()
             document.body.removeChild(a)
           }} title="Download">⬇</button>
+          <button className={styles.toolbarBtn} onClick={() => setShowInfo(!showInfo)} title="Image Info">
+            ℹ
+          </button>
         </div>
       </div>
       <div className={styles.viewport} ref={viewportRef}>
@@ -132,6 +137,13 @@ function GalleryImageViewer({ view }: { view: GalleryView }) {
           <MetaChip label="Generated" value={formatDate(view.createdAt)} />
         </div>
       </div>
+      {showInfo && (
+        <ImageInfoPanel
+          workspaceId={view.workspaceId}
+          filename={view.filename}
+          onClose={() => setShowInfo(false)}
+        />
+      )}
     </div>
   )
 }

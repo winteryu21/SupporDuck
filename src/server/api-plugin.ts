@@ -184,25 +184,38 @@ export function apiPlugin(): Plugin {
       // Start OAuth proxy child process
       startOAuthProxy(OAUTH_PROXY_PORT)
 
-      // ── Static image serving ─────────────────────────────────────
-      // Serves generated images directly from disk.
+      // ── Static image & metadata serving ────────────────────────────
+      // Serves generated images and their JSON sidecars from disk.
       // URL: /images/{workspaceId}/{filename}
+      // For metadata: /images/{workspaceId}/{filename}?meta
       server.middlewares.use('/images', (req: IncomingMessage, res: ServerResponse, next) => {
         if (req.method !== 'GET') return next()
-        // req.url is relative to mount path, e.g. "/NIKKE/1234_abcd.png"
-        const parts = (req.url ?? '').split('/').filter(Boolean)
+        const urlParts = (req.url ?? '').split('?')
+        const pathname = urlParts[0]
+        const query = urlParts[1] ?? ''
+        const parts = pathname.split('/').filter(Boolean)
         if (parts.length < 1) return next()
 
         let workspaceId: string | null
         let filename: string
         if (parts.length === 1) {
-          // /images/filename.png → scratchpad
           workspaceId = null
-          filename = parts[0].split('?')[0]
+          filename = parts[0]
         } else {
-          // /images/workspaceId/filename.png
           workspaceId = decodeURIComponent(parts[0])
-          filename = parts[1].split('?')[0]
+          filename = parts[1]
+        }
+
+        // Metadata sidecar request: ?meta
+        if (query === 'meta') {
+          const metaPath = getImagePath(workspaceId, `${filename}.json`)
+          if (!existsSync(metaPath)) {
+            json(res, 404, { error: 'Metadata not found' })
+            return
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          createReadStream(metaPath).pipe(res)
+          return
         }
 
         const filepath = getImagePath(workspaceId, filename)
@@ -211,7 +224,6 @@ export function apiPlugin(): Plugin {
           return
         }
 
-        // Set proper content type based on extension
         const ext = filename.split('.').pop()?.toLowerCase()
         const mime = ext === 'jpeg' || ext === 'jpg' ? 'image/jpeg'
           : ext === 'webp' ? 'image/webp'

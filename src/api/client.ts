@@ -130,5 +130,18 @@ export function getImageUrl(workspaceId: string | null, filename: string): strin
   return `/images/${wsPath}/${filename}`
 }
 
+/**
+ * Fetch the JSON sidecar metadata for a generated image.
+ */
+export async function apiLoadImageMeta(
+  workspaceId: string | null,
+  filename: string,
+): Promise<Record<string, unknown>> {
+  const url = `${getImageUrl(workspaceId, filename)}?meta`
+  const res = await fetch(url)
+  if (!res.ok) throw new Error('Failed to load image metadata')
+  return res.json()
+}
+
 /** @deprecated Use getImageUrl instead */
 export const getHistoryImageUrl = getImageUrl
