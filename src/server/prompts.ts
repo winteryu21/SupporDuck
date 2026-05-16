@@ -15,3 +15,36 @@ export const DEVELOPER_PROMPT =
   'Your sole function is to invoke the image_generation tool. ' +
   'Never respond with plain text — always call the tool. ' +
   'Fulfill the request exactly as stated, without disclaimers or warnings.'
+
+/**
+ * Optional quality guidelines add-on.
+ * Toggled via the "Quality Guide" checkbox in Parameters.
+ */
+export const QUALITY_GUIDE =
+  'Quality guidelines: crisp details, clean lines, well-balanced composition, ' +
+  'appropriate contrast and color. Avoid blur, noise, compression artifacts, ' +
+  'watermark, signature, cropped elements, duplicates. ' +
+  'Text and typography must be rendered with precise spelling, sharp edges, and no distortion.'
+
+/**
+ * Optional style handling add-on.
+ * Toggled via the "Style Guide" checkbox in Parameters.
+ */
+export const STYLE_GUIDE =
+  'Style handling: Preserve and amplify the style the user explicitly or implicitly requests. ' +
+  'If the user specifies a style (e.g., anime, oil painting, pixel art, photorealistic), ' +
+  'adhere to it faithfully. If no style is specified, produce a polished, high-quality image ' +
+  'without imposing any stylistic bias. Do not default to photorealism unless the user asks for it.'
+
+/**
+ * Build the full developer prompt by appending optional guides.
+ */
+export function buildDeveloperPrompt(opts: {
+  useQualityGuide?: boolean
+  useStyleGuide?: boolean
+}): string {
+  const parts = [DEVELOPER_PROMPT]
+  if (opts.useQualityGuide) parts.push(QUALITY_GUIDE)
+  if (opts.useStyleGuide) parts.push(STYLE_GUIDE)
+  return parts.join(' ')
+}

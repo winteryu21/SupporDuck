@@ -1,10 +1,11 @@
-import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
 import { useRequestStore, type GalleryView } from '../../stores/useRequestStore.ts'
 import { apiLoadHistory, getImageUrl, type HistoryEntry } from '../../api/client.ts'
 import styles from './GalleryPopup.module.css'
 
 type SortMode = 'newest' | 'oldest'
+const PAGE_SIZE = 60
 
 /**
  * Full-screen gallery popup with vertical-scrolling grid.
@@ -88,6 +89,36 @@ export function GalleryPopup({ onClose }: { onClose: () => void }) {
     onClose()
   }
 
+  // Incremental rendering — show PAGE_SIZE items at a time
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
+  const sentinelRef = useRef<HTMLDivElement>(null)
+
+  // Reset visible count when filter/sort changes
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE)
+  }, [search, sort])
+
+  // IntersectionObserver: load more when sentinel enters viewport
+  useEffect(() => {
+    const el = sentinelRef.current
+    if (!el) return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setVisibleCount((prev) => Math.min(prev + PAGE_SIZE, filteredEntries.length))
+        }
+      },
+      { rootMargin: '200px' },
+    )
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [filteredEntries.length])
+
+  const visibleEntries = useMemo(
+    () => filteredEntries.slice(0, visibleCount),
+    [filteredEntries, visibleCount],
+  )
+
   const selectedFilename = galleryView?.filename ?? null
 
   return (
@@ -135,7 +166,7 @@ export function GalleryPopup({ onClose }: { onClose: () => void }) {
             </p>
           )}
           <div className={styles.grid}>
-            {filteredEntries.map((entry) => (
+            {visibleEntries.map((entry) => (
               <GalleryItem
                 key={entry.filename}
                 entry={entry}
@@ -144,6 +175,10 @@ export function GalleryPopup({ onClose }: { onClose: () => void }) {
               />
             ))}
           </div>
+          {/* Sentinel for infinite scroll */}
+          {visibleCount < filteredEntries.length && (
+            <div ref={sentinelRef} style={{ height: 1 }} />
+          )}
         </div>
 
         {/* ── Footer ── */}

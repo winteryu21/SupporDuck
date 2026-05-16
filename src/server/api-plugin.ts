@@ -76,8 +76,9 @@ async function processJob(
   body: Record<string, unknown>,
 ): Promise<void> {
   const {
-    prompt, quality, size, moderation, model, mode,
+    prompt, quality, size, moderation, model, imageModel, mode,
     references, background, outputCompression, n, workspaceId,
+    useQualityGuide, useStyleGuide,
   } = body
 
   const count = Math.min(Math.max(parseInt(String(n)) || 1, 1), 8)
@@ -94,10 +95,13 @@ async function processJob(
           size: size as string,
           moderation: moderation as string,
           model: model as string,
+          imageModel: imageModel as string,
           mode: mode as 'auto' | 'direct',
           references: references as string[],
           background: background as string,
           outputCompression: outputCompression as number,
+          useQualityGuide: useQualityGuide as boolean,
+          useStyleGuide: useStyleGuide as boolean,
         }),
       ),
     )

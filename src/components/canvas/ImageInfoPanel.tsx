@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { apiLoadImageMeta } from '../../api/client.ts'
 import styles from './ImageInfoPanel.module.css'
 
@@ -56,31 +56,25 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
         {meta && (
           <div className={styles.content}>
             {/* User Prompt */}
-            <div className={styles.section}>
-              <span className={styles.sectionLabel}>User Prompt</span>
-              <div className={styles.promptBlock}>
-                {(meta.userPrompt as string) || '—'}
-              </div>
-            </div>
+            <PromptSection
+              label="User Prompt"
+              text={(meta.userPrompt as string) || '—'}
+            />
 
             {/* Prompt (sent to API) */}
             {meta.prompt !== meta.userPrompt && (
-              <div className={styles.section}>
-                <span className={styles.sectionLabel}>Prompt (sent to API)</span>
-                <div className={styles.promptBlock}>
-                  {(meta.prompt as string) || '—'}
-                </div>
-              </div>
+              <PromptSection
+                label="Prompt (sent to API)"
+                text={(meta.prompt as string) || '—'}
+              />
             )}
 
             {/* Revised Prompt */}
             {meta.revisedPrompt && (
-              <div className={styles.section}>
-                <span className={styles.sectionLabel}>Revised Prompt (by LLM)</span>
-                <div className={styles.promptBlock}>
-                  {meta.revisedPrompt as string}
-                </div>
-              </div>
+              <PromptSection
+                label="Revised Prompt (by LLM)"
+                text={meta.revisedPrompt as string}
+              />
             )}
 
             {/* Generation Parameters */}
@@ -129,6 +123,35 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
           </div>
         )}
       </div>
+    </div>
+  )
+}
+
+/** Prompt section with copy button. */
+function PromptSection({ label, text }: { label: string; text: string }) {
+  const [copied, setCopied] = useState(false)
+
+  const handleCopy = useCallback(() => {
+    navigator.clipboard.writeText(text).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    })
+  }, [text])
+
+  return (
+    <div className={styles.section}>
+      <div className={styles.sectionHeader}>
+        <span className={styles.sectionLabel}>{label}</span>
+        <button
+          className={styles.copyBtn}
+          type="button"
+          onClick={handleCopy}
+          title="Copy to clipboard"
+        >
+          {copied ? '✓' : '📋'}
+        </button>
+      </div>
+      <div className={styles.promptBlock}>{text}</div>
     </div>
   )
 }

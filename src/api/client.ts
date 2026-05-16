@@ -4,6 +4,7 @@ export type GenerateRequest = {
   size?: string
   moderation?: string
   model?: string
+  imageModel?: string
   mode?: 'auto' | 'direct'
   references?: string[]
   background?: string
@@ -11,6 +12,8 @@ export type GenerateRequest = {
   n?: number
   workspaceId?: string | null
   requestId?: string
+  useQualityGuide?: boolean
+  useStyleGuide?: boolean
 }
 
 export type GeneratedImage = {

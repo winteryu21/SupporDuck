@@ -45,6 +45,12 @@ export const PARAM_OPTIONS = {
     { value: 'gpt-5.4', label: 'gpt-5.4' },
     { value: 'gpt-5.5', label: 'gpt-5.5' },
   ],
+  imageModel: [
+    { value: 'gpt-image-2', label: 'gpt-image-2' },
+    { value: 'gpt-image-1.5', label: 'gpt-image-1.5' },
+    { value: 'gpt-image-1', label: 'gpt-image-1' },
+    { value: 'gpt-image-1-mini', label: 'gpt-image-1-mini' },
+  ],
 } as const
 
 /** Validate a custom size: both dimensions must be multiples of 16, min 256, max total ~8MP. */
@@ -66,9 +72,13 @@ export type ParamState = {
   moderation: string
   mode: 'auto' | 'direct'
   model: string
+  imageModel: string
   n: number
   outputCompression: number
   references: string[]
+  /** Developer prompt add-ons toggled by the user. */
+  useQualityGuide: boolean
+  useStyleGuide: boolean
 
   setParam: <K extends keyof Omit<ParamState, 'setParam' | 'resetAll'>>(
     key: K,
@@ -87,9 +97,12 @@ const DEFAULTS: Omit<ParamState, 'setParam' | 'resetAll'> = {
   moderation: 'auto',
   mode: 'auto',
   model: 'gpt-5.4-mini',
+  imageModel: 'gpt-image-2',
   n: 1,
   outputCompression: 90,
   references: [],
+  useQualityGuide: false,
+  useStyleGuide: false,
 }
 
 /**

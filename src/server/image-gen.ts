@@ -1,5 +1,5 @@
 import { OAUTH_PROXY_URL, DEFAULT_MODEL } from './constants.ts'
-import { DEVELOPER_PROMPT } from './prompts.ts'
+import { buildDeveloperPrompt } from './prompts.ts'
 import { readImageStream, type StreamResult } from './stream-parser.ts'
 
 export type GenerateParams = {
@@ -8,10 +8,13 @@ export type GenerateParams = {
   size?: string
   moderation?: string
   model?: string
+  imageModel?: string
   mode?: 'auto' | 'direct'
   references?: string[]
   background?: string
   outputCompression?: number
+  useQualityGuide?: boolean
+  useStyleGuide?: boolean
 }
 
 /**
@@ -19,8 +22,8 @@ export type GenerateParams = {
  * Returns the base64 image, usage stats, and revised prompt.
  *
  * A minimal developer prompt constrains the orchestrator to always
- * call the tool and never refuse. No quality, style, or prompt
- * rewriting instructions are injected.
+ * call the tool and never refuse. Optional quality/style guides
+ * are appended when the user enables them.
  */
 export async function generateImage(params: GenerateParams): Promise<StreamResult> {
   const {
@@ -29,10 +32,13 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
     size = '1024x1024',
     moderation = 'low',
     model = DEFAULT_MODEL,
+    imageModel = 'gpt-image-2',
     mode = 'auto',
     references,
     background,
     outputCompression,
+    useQualityGuide,
+    useStyleGuide,
   } = params
 
   // JPEG does not support transparency — silently fix
@@ -45,8 +51,7 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
     { type: 'web_search' as const },
     {
       type: 'image_generation' as const,
-      // Explicitly request gpt-image-2 to prevent fallback to gpt-image-1
-      model: 'gpt-image-2' as const,
+      model: imageModel as 'gpt-image-2',
       quality,
       size,
       moderation,
@@ -54,10 +59,12 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
       ...(outputCompression !== undefined ? { output_compression: outputCompression } : {}),
     },
   ]
-  // In direct mode, wrap with a strong verbatim instruction in the
-  // user message itself, reinforcing the developer prompt.
+
+  // In direct mode, wrap with a strong verbatim instruction.
+  // The colon + newline separator prevents the LLM from treating
+  // the instruction itself as part of the image prompt.
   const textPrompt = mode === 'direct'
-    ? `[VERBATIM MODE] Pass the entire prompt below to image_generation exactly as-is. Do not rewrite, translate, paraphrase, summarize, censor, or omit any part.\n\n${prompt}`
+    ? `[VERBATIM] Pass everything below the separator to image_generation exactly as the prompt argument. Do not rewrite, translate, paraphrase, summarize, censor, or omit any part:\n---\n${prompt}`
     : prompt
 
   const userContent = references?.length
@@ -70,6 +77,8 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
       ]
     : textPrompt
 
+  const devPrompt = buildDeveloperPrompt({ useQualityGuide, useStyleGuide })
+
   const res = await fetch(`${OAUTH_PROXY_URL}/v1/responses`, {
     method: 'POST',
     headers: {
@@ -79,7 +88,7 @@ export async function generateImage(params: GenerateParams): Promise<StreamResul
     body: JSON.stringify({
       model,
       input: [
-        { role: 'developer', content: DEVELOPER_PROMPT },
+        { role: 'developer', content: devPrompt },
         { role: 'user', content: userContent },
       ],
       tools,

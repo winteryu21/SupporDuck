@@ -17,8 +17,9 @@ import styles from './Sidebar.module.css'
 export function Sidebar() {
   const addRequest = useRequestStore((s) => s.addRequest)
   const activeId = useWorkspaceStore((s) => s.activeId)
-  // Only subscribe to model (for the header select) — other params read on-demand
+  // Only subscribe to model selectors (for the header) — other params read on-demand
   const model = useParamStore((s) => s.model)
+  const imageModel = useParamStore((s) => s.imageModel)
   const setParam = useParamStore((s) => s.setParam)
   const [prompt, setPrompt] = useState('')
 
@@ -47,6 +48,9 @@ export function Sidebar() {
       ...(params.references.length > 0 && { references: params.references }),
       n: params.n,
       model: params.model,
+      imageModel: params.imageModel,
+      useQualityGuide: params.useQualityGuide,
+      useStyleGuide: params.useStyleGuide,
     })
   }, [prompt, activeId, addRequest])
 
@@ -65,9 +69,21 @@ export function Sidebar() {
         <h1 className={styles.title}>SupporDuck</h1>
         <select
           className={styles.modelSelect}
+          value={imageModel}
+          onChange={(e) => setParam('imageModel', e.target.value)}
+          aria-label="Image Model"
+          title="Image generation model"
+        >
+          {PARAM_OPTIONS.imageModel.map((opt) => (
+            <option key={opt.value} value={opt.value}>{opt.label}</option>
+          ))}
+        </select>
+        <select
+          className={styles.modelSelect}
           value={model}
           onChange={(e) => setParam('model', e.target.value)}
-          aria-label="Model"
+          aria-label="Orchestrator Model"
+          title="Orchestrator LLM"
         >
           {PARAM_OPTIONS.model.map((opt) => (
             <option key={opt.value} value={opt.value}>{opt.label}</option>

@@ -195,3 +195,21 @@
   color: var(--text-secondary);
   border-color: var(--text-tertiary);
 }
+
+/* ── Checkbox row ── */
+.checkRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: var(--space-1) 0;
+}
+
+.checkRow input[type="checkbox"] {
+  accent-color: var(--accent-solid);
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+}

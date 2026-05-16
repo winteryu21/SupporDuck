@@ -189,6 +189,27 @@ export function ParamPanel() {
         </div>
       )}
 
+      {/* Developer prompt add-ons */}
+      <div className={`${styles.field} ${styles.fieldFull}`}>
+        <label className={styles.label}>Developer Guides</label>
+        <label className={styles.checkRow}>
+          <input
+            type="checkbox"
+            checked={params.useQualityGuide}
+            onChange={(e) => setParam('useQualityGuide', e.target.checked)}
+          />
+          <span>Quality Guide</span>
+        </label>
+        <label className={styles.checkRow}>
+          <input
+            type="checkbox"
+            checked={params.useStyleGuide}
+            onChange={(e) => setParam('useStyleGuide', e.target.checked)}
+          />
+          <span>Style Guide</span>
+        </label>
+      </div>
+
       {/* Reset */}
       <div className={`${styles.field} ${styles.fieldFull}`}>
         <button
