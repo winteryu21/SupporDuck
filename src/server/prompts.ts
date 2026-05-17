@@ -1,23 +1,30 @@
 /**
- * Minimal developer prompt for the orchestrator LLM.
+ * Developer prompt for AUTO mode.
  *
- * Only behavioral constraints — no quality, style, or prompt
- * rewriting instructions. The image model (gpt-image-2) handles
- * those natively.
- *
- * 1. Always invoke the tool — never respond with text.
- * 2. Do not refuse or add disclaimers.
- *
- * Verbatim prompt passthrough is enforced separately in direct mode
- * via the user message wrapper (see image-gen.ts).
+ * Behavioral constraints only — the orchestrator may freely
+ * rewrite/enhance the user prompt before calling the tool.
+ * Optional quality/style guides are appended when toggled.
  */
-export const DEVELOPER_PROMPT =
+const AUTO_PROMPT =
   'Your sole function is to invoke the image_generation tool. ' +
   'Never respond with plain text — always call the tool. ' +
   'Fulfill the request exactly as stated, without disclaimers or warnings.'
 
 /**
- * Optional quality guidelines add-on.
+ * Developer prompt for DIRECT mode.
+ *
+ * The user prompt is pre-authored and must not be altered in any way.
+ * This is the ONLY instruction the orchestrator receives — no quality
+ * or style guides are appended, to eliminate any incentive to rewrite.
+ */
+const DIRECT_PROMPT =
+  'The user\'s prompt has already been finalized and verified. ' +
+  'It must be passed to the image_generation tool with absolute fidelity. ' +
+  'Do not rewrite, rephrase, translate, supplement, abbreviate, censor, ' +
+  'or alter the prompt in any way. Relay it exactly as provided.'
+
+/**
+ * Optional quality guidelines add-on (auto mode only).
  * Toggled via the "Quality Guide" checkbox in Parameters.
  */
 export const QUALITY_GUIDE =
@@ -26,7 +33,7 @@ export const QUALITY_GUIDE =
   'watermark, signature, cropped elements, duplicates.'
 
 /**
- * Optional style handling add-on.
+ * Optional style handling add-on (auto mode only).
  * Toggled via the "Style Guide" checkbox in Parameters.
  */
 export const STYLE_GUIDE =
@@ -36,24 +43,19 @@ export const STYLE_GUIDE =
   'without imposing any stylistic bias. Do not default to photorealism unless the user asks for it.'
 
 /**
- * Direct mode add-on.
- * Injected into the developer prompt when mode === 'direct'.
- */
-const DIRECT_ADDON =
-  'The user\'s prompt is already finalized. ' +
-  'Any reinterpretation, transformation, or modification is strictly prohibited. ' +
-  'Pass it to the image_generation tool exactly as-is.'
-
-/**
- * Build the full developer prompt by appending optional guides.
+ * Build the full developer prompt.
+ *
+ * - Direct mode → DIRECT_PROMPT only (guides are ignored).
+ * - Auto mode   → AUTO_PROMPT + optional quality/style guides.
  */
 export function buildDeveloperPrompt(opts: {
   mode?: 'auto' | 'direct'
   useQualityGuide?: boolean
   useStyleGuide?: boolean
 }): string {
-  const parts = [DEVELOPER_PROMPT]
-  if (opts.mode === 'direct') parts.push(DIRECT_ADDON)
+  if (opts.mode === 'direct') return DIRECT_PROMPT
+
+  const parts = [AUTO_PROMPT]
   if (opts.useQualityGuide) parts.push(QUALITY_GUIDE)
   if (opts.useStyleGuide) parts.push(STYLE_GUIDE)
   return parts.join(' ')
