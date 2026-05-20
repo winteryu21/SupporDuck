@@ -19,9 +19,13 @@ const AUTO_PROMPT =
  */
 const DIRECT_PROMPT =
   'The user\'s prompt has already been finalized and verified. ' +
-  'It must be passed to the image_generation tool with absolute fidelity. ' +
-  'Do not rewrite, rephrase, translate, supplement, abbreviate, censor, ' +
-  'or alter the prompt in any way. Relay it exactly as provided.'
+  'Pass it to the image_generation tool with absolute fidelity. ' +
+  'The following are all strictly prohibited: ' +
+  'rewriting, rephrasing, paraphrasing, translating, summarizing, ' +
+  'appending, prepending, inserting, deleting, trimming, censoring, ' +
+  'supplementing, elaborating, simplifying, or altering the prompt ' +
+  'in any way whatsoever. ' +
+  'Relay the prompt exactly as provided — nothing added, nothing removed, nothing changed.'
 
 /**
  * Optional quality guidelines add-on (auto mode only).
