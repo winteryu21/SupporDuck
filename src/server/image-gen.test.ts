@@ -37,7 +37,7 @@ describe('OAuth Responses image generation', () => {
     expect(userContent).toEqual([{ type: 'input_text', text: input.approvedPrompt }])
     expect(payload).toMatchObject({
       model: 'gpt-5.6-terra',
-      tool_choice: { type: 'image_generation' },
+      tool_choice: 'required',
       tools: [{
         type: 'image_generation',
         quality: 'low',
@@ -46,6 +46,7 @@ describe('OAuth Responses image generation', () => {
         background: 'opaque',
       }],
     })
+    expect(payload.tools).toHaveLength(1)
     expect(Object.keys((payload.tools as Array<Record<string, unknown>>)[0]).sort()).toEqual([
       'background',
       'moderation',

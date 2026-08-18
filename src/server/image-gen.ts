@@ -209,7 +209,9 @@ export function buildImageGenerationPayload(request: NormalizedGenerateRequest):
       moderation: request.moderation,
       background: request.background,
     }],
-    tool_choice: { type: 'image_generation' },
+    // Codex OAuth rejects named choices for built-in tools. With one tool,
+    // `required` still guarantees that image_generation is called.
+    tool_choice: 'required',
     stream: false,
   }
 }
