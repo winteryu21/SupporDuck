@@ -38,7 +38,7 @@ export function entryToGalleryView(entry: HistoryEntry): GalleryView {
         ? request.orchestratorModel ?? DEFAULT_ORCHESTRATOR_MODEL
         : entry.requested?.orchestratorModel ?? entry.requested?.model ?? entry.model,
       background: background(request?.background ?? entry.background),
-      moderation: (request?.moderation ?? entry.moderation) === 'low' ? 'low' : 'auto',
+      moderation: 'provider_default',
       encodingQuality: request?.encodingQuality ?? entry.outputCompression ?? undefined,
     },
     requestedSize: request?.size ?? entry.requested?.size ?? entry.size,

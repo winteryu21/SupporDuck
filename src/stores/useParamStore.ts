@@ -37,10 +37,6 @@ export const PARAM_OPTIONS = {
     { value: 'auto', label: 'Auto' },
     { value: 'opaque', label: 'Opaque' },
   ],
-  moderation: [
-    { value: 'low', label: 'Low' },
-    { value: 'auto', label: 'Auto' },
-  ],
   mode: [
     { value: 'faithful', label: 'Faithful' },
     { value: 'assisted', label: 'Assisted' },
@@ -65,7 +61,7 @@ export type ParamState = {
   customHeight: number
   format: ImageFormat
   background: 'auto' | 'opaque'
-  moderation: 'auto' | 'low'
+  moderation: 'provider_default'
   promptMode: PromptMode
   orchestratorModel: string
   n: number
@@ -89,7 +85,7 @@ const DEFAULTS: Omit<ParamState, 'setParam' | 'resetAll'> = {
   customHeight: 1024,
   format: 'png',
   background: 'auto',
-  moderation: 'low',
+  moderation: 'provider_default',
   promptMode: 'faithful',
   orchestratorModel: DEFAULT_ORCHESTRATOR_MODEL,
   n: 1,
@@ -103,7 +99,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** Translate persisted direct/auto parameters without changing prior moderation. */
+/** Translate persisted parameters to the current OAuth-supported contract. */
 export function migratePersistedParams(
   value: unknown,
 ): Omit<ParamState, 'setParam' | 'resetAll'> {
@@ -128,7 +124,7 @@ export function migratePersistedParams(
     customHeight: typeof value.customHeight === 'number' ? value.customHeight : DEFAULTS.customHeight,
     format: value.format === 'jpeg' || value.format === 'webp' ? value.format : 'png',
     background: value.background === 'opaque' ? 'opaque' : 'auto',
-    moderation: value.moderation === 'auto' ? 'auto' : value.moderation === 'low' ? 'low' : 'low',
+    moderation: 'provider_default',
     promptMode: promptMode ?? DEFAULTS.promptMode,
     orchestratorModel: orchestratorModel ?? DEFAULTS.orchestratorModel,
     n: typeof value.n === 'number' ? Math.min(8, Math.max(1, Math.trunc(value.n))) : DEFAULTS.n,
@@ -151,7 +147,7 @@ export const useParamStore = create<ParamState>()(
     }),
     {
       name: 'supporduck-params',
-      version: 2,
+      version: 3,
       migrate: (persisted) => migratePersistedParams(persisted),
       partialize: (state) => ({
         quality: state.quality,

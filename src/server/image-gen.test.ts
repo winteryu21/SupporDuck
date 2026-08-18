@@ -36,11 +36,18 @@ describe('OAuth Images generation', () => {
       prompt: input.approvedPrompt,
       quality: 'low',
       size: '1024x1232',
-      moderation: 'low',
       background: 'opaque',
-      n: 1,
     })
-    expect(JSON.stringify(payload)).not.toMatch(/orchestrator|web_search|output_format|compression/)
+    expect(JSON.stringify(payload)).not.toMatch(/orchestrator|web_search|output_format|compression|moderation|"n"/)
+  })
+
+  it('uses the minimal OAuth payload for provider-default options', () => {
+    const input = request({ quality: 'auto', size: 'auto', background: 'auto' })
+
+    expect(buildImageGenerationPayload(input)).toEqual({
+      model: 'gpt-image-2',
+      prompt: input.approvedPrompt,
+    })
   })
 
   it('builds inspected reference images as standard multipart edit fields', () => {
@@ -49,7 +56,8 @@ describe('OAuth Images generation', () => {
 
     expect(payload.get('model')).toBe('gpt-image-2')
     expect(payload.get('prompt')).toBe('  Keep these spaces\nand this line.  ')
-    expect(payload.get('moderation')).toBe('low')
+    expect(payload.has('moderation')).toBe(false)
+    expect(payload.has('n')).toBe(false)
     expect(images).toHaveLength(1)
     expect(images[0]).toBeInstanceOf(Blob)
     expect((images[0] as Blob).type).toBe('image/png')

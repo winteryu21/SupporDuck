@@ -19,7 +19,7 @@ describe('validateCustomSize', () => {
 })
 
 describe('parameter persistence migration', () => {
-  it('maps Direct and Auto while preserving an existing moderation choice', () => {
+  it('maps Direct and Auto while retiring unsupported moderation choices', () => {
     expect(migratePersistedParams({
       mode: 'direct',
       model: 'gpt-5.4-mini',
@@ -28,20 +28,20 @@ describe('parameter persistence migration', () => {
     })).toMatchObject({
       promptMode: 'faithful',
       orchestratorModel: 'gpt-5.4-mini',
-      moderation: 'auto',
+      moderation: 'provider_default',
       encodingQuality: 82,
     })
     expect(migratePersistedParams({ mode: 'auto', moderation: 'low' })).toMatchObject({
       promptMode: 'assisted',
-      moderation: 'low',
+      moderation: 'provider_default',
     })
   })
 
-  it('uses Faithful, Terra, and low moderation for a new state', () => {
+  it('uses Faithful, Terra, and provider-controlled moderation for a new state', () => {
     expect(migratePersistedParams({})).toMatchObject({
       promptMode: 'faithful',
       orchestratorModel: 'gpt-5.6-terra',
-      moderation: 'low',
+      moderation: 'provider_default',
     })
   })
 

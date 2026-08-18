@@ -130,7 +130,7 @@ describe('JobRepository', () => {
     }
   })
 
-  it('interrupts nonterminal jobs from the removed Images pipeline', () => {
+  it('interrupts and faithfully normalizes jobs from the previous Images contract', () => {
     const databasePath = join(process.cwd(), 'node_modules', '.tmp', `jobs-${randomUUID()}.sqlite`)
     try {
       new JobRepository(databasePath).close()
@@ -142,9 +142,14 @@ describe('JobRepository', () => {
         ) VALUES (?, NULL, ?, ?, 'queued', ?, ?)
       `).run('job_legacy_pipeline', 'Legacy prompt', JSON.stringify({
         prompt: 'Legacy prompt',
-        mode: 'direct',
-        model: 'gpt-5.6-terra',
-        imageModel: 'gpt-image-2',
+        approvedPrompt: 'Legacy prompt',
+        enhancedPrompt: null,
+        promptMode: 'faithful',
+        orchestratorModel: 'gpt-5.6-terra',
+        moderation: 'low',
+        format: 'webp',
+        encodingQuality: 82,
+        pipelineVersion: 'oauth-images-v1',
         n: 1,
       }), now, now)
       database.prepare(`
@@ -158,6 +163,14 @@ describe('JobRepository', () => {
       expect(repository.getJob('job_legacy_pipeline')).toMatchObject({
         status: 'interrupted',
         errorCode: 'PIPELINE_CHANGED',
+        request: {
+          prompt: 'Legacy prompt',
+          approvedPrompt: 'Legacy prompt',
+          promptMode: 'faithful',
+          moderation: 'provider_default',
+          format: 'webp',
+          encodingQuality: 82,
+        },
         progress: { interrupted: 1 },
       })
       expect(repository.retryJob('job_legacy_pipeline', 'all')).toBeNull()

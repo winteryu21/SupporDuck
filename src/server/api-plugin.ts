@@ -215,7 +215,10 @@ export function buildCapabilities(reported: string[]): CapabilitiesResponse {
       formats: [...IMAGE_FORMATS],
       qualities: ['auto', 'low', 'medium', 'high'],
       backgrounds: ['auto', 'opaque'],
-      moderation: ['low', 'auto'],
+      moderation: {
+        configurable: false,
+        control: 'provider',
+      },
       maxImages: MAX_IMAGES_PER_JOB,
       size: {
         maxEdge: 3840,

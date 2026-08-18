@@ -161,7 +161,7 @@ function toLegacyPayload(value: unknown): LegacyJobPayload | null {
       quality: enumValue(params.quality, ['auto', 'low', 'medium', 'high'] as const, 'auto'),
       size,
       format,
-      moderation: enumValue(params.moderation, ['auto', 'low'] as const, 'auto'),
+      moderation: 'provider_default',
       orchestratorModel: stringValue(params.model, 'gpt-5.6-terra'),
       references: [],
       background,

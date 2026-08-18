@@ -110,27 +110,40 @@ function parseRequest(raw: string, preparedPrompt: string | null = null): Normal
   if (!isRecord(value)) throw new Error('Stored generation request is invalid')
 
   const prompt = stringValue(value.prompt, 'Legacy image request')
-  const promptMode = value.mode === 'direct' ? 'faithful' : 'assisted'
-  const enhancedPrompt = promptMode === 'assisted' ? preparedPrompt ?? prompt : null
-  const approvedPrompt = promptMode === 'assisted' ? enhancedPrompt ?? prompt : prompt
+  const promptMode = value.promptMode === 'faithful' || value.promptMode === 'assisted'
+    ? value.promptMode
+    : value.mode === 'direct' ? 'faithful' : 'assisted'
+  const storedEnhancedPrompt = typeof value.enhancedPrompt === 'string'
+    ? value.enhancedPrompt
+    : preparedPrompt
+  const enhancedPrompt = promptMode === 'assisted' ? storedEnhancedPrompt ?? prompt : null
+  const approvedPrompt = typeof value.approvedPrompt === 'string'
+    ? value.approvedPrompt
+    : promptMode === 'assisted' ? enhancedPrompt ?? prompt : prompt
   const rawBackground = value.background
   const background = rawBackground === 'opaque' ? 'opaque' : 'auto'
   const format = value.format === 'jpeg' || value.format === 'webp' ? value.format : 'png'
+  const encodingQuality = typeof value.encodingQuality === 'number'
+    ? value.encodingQuality
+    : typeof value.outputCompression === 'number' ? value.outputCompression : undefined
 
   return generateRequestSchema.parse({
     prompt,
     approvedPrompt,
     enhancedPrompt,
     promptMode,
-    orchestratorModel: stringValue(value.model, DEFAULT_ORCHESTRATOR_MODEL),
+    orchestratorModel: stringValue(
+      value.orchestratorModel,
+      stringValue(value.model, DEFAULT_ORCHESTRATOR_MODEL),
+    ),
     quality: value.quality,
     size: value.size,
     format,
-    moderation: value.moderation,
+    moderation: 'provider_default',
     references: Array.isArray(value.references) ? value.references : [],
     background,
-    ...(format !== 'png' && typeof value.outputCompression === 'number'
-      ? { encodingQuality: value.outputCompression }
+    ...(format !== 'png' && encodingQuality !== undefined
+      ? { encodingQuality }
       : {}),
     n: value.n,
     workspaceId: typeof value.workspaceId === 'string' ? value.workspaceId : null,

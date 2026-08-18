@@ -203,11 +203,9 @@ export function buildImageGenerationPayload(request: NormalizedGenerateRequest):
   return {
     model: DEFAULT_IMAGE_MODEL,
     prompt: request.approvedPrompt,
-    quality: request.quality,
-    size: request.size,
-    moderation: request.moderation,
-    background: request.background,
-    n: 1,
+    ...(request.quality === 'auto' ? {} : { quality: request.quality }),
+    ...(request.size === 'auto' ? {} : { size: request.size }),
+    ...(request.background === 'auto' ? {} : { background: request.background }),
   }
 }
 
@@ -216,11 +214,9 @@ export function buildImageEditPayload(request: NormalizedGenerateRequest): FormD
   const form = new FormData()
   form.set('model', DEFAULT_IMAGE_MODEL)
   form.set('prompt', request.approvedPrompt)
-  form.set('quality', request.quality)
-  form.set('size', request.size)
-  form.set('moderation', request.moderation)
-  form.set('background', request.background)
-  form.set('n', '1')
+  if (request.quality !== 'auto') form.set('quality', request.quality)
+  if (request.size !== 'auto') form.set('size', request.size)
+  if (request.background !== 'auto') form.set('background', request.background)
   referenceFiles(request.references).forEach((reference, index) => {
     const extension = reference.mime === 'image/jpeg' ? 'jpg' : reference.mime.split('/')[1]
     form.append(

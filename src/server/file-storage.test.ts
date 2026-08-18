@@ -32,7 +32,7 @@ const saveOptions: SaveImageOpts = {
   format: 'webp',
   background: 'auto',
   encodingQuality: 81,
-  moderation: 'low',
+  moderation: 'provider_default',
   orchestratorModel: 'gpt-5.6-terra',
   requestedImageModel: 'gpt-image-2',
   providerImageModel: null,
@@ -132,7 +132,7 @@ describe('buildImageMetadata', () => {
       request: {
         orchestratorModel: 'gpt-5.6-terra',
         imageModel: 'gpt-image-2',
-        moderation: 'low',
+        moderation: 'provider_default',
         size: '1024x1232',
         format: 'webp',
         referenceCount: 2,

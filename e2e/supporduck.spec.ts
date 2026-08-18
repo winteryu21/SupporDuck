@@ -29,7 +29,7 @@ const imageMetadata = {
   format: 'webp',
   background: 'auto',
   outputCompression: 82,
-  moderation: 'low',
+  moderation: 'provider_default',
   model: 'gpt-5.6-terra',
   imageModel: null,
   createdAt: Date.now(),
@@ -55,7 +55,7 @@ const imageMetadata = {
     format: 'webp',
     encodingQuality: 82,
     background: 'auto',
-    moderation: 'low',
+    moderation: 'provider_default',
     referenceCount: 0,
   },
   providerOutput: {
@@ -90,7 +90,7 @@ const runningJob = {
     quality: 'high',
     size: '1024x1232',
     format: 'png',
-    moderation: 'low',
+    moderation: 'provider_default',
     orchestratorModel: 'gpt-5.6-terra',
     background: 'auto',
     n: 3,
@@ -98,7 +98,7 @@ const runningJob = {
     useQualityGuide: false,
     useStyleGuide: false,
     referenceCount: 0,
-    pipelineVersion: 'oauth-images-v1',
+    pipelineVersion: 'oauth-images-v2',
   },
   status: 'running',
   outcome: null,
@@ -199,7 +199,7 @@ async function mockRuntime(page: Page, options: MockRuntimeOptions = {}): Promis
         formats: ['png', 'jpeg', 'webp'],
         qualities: ['auto', 'low', 'medium', 'high'],
         backgrounds: ['auto', 'opaque'],
-        moderation: ['low', 'auto'],
+        moderation: { configurable: false, control: 'provider' },
         maxImages: 8,
         size: { maxEdge: 3840, minPixels: 655360, maxPixels: 8294400, maxAspectRatio: 3, multiple: 16 },
       },
@@ -310,7 +310,7 @@ test('queues an exact Faithful prompt', async ({ page }, testInfo) => {
     approvedPrompt: original,
     enhancedPrompt: null,
     promptMode: 'faithful',
-    moderation: 'low',
+    moderation: 'provider_default',
   })
 })
 

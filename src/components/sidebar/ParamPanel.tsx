@@ -110,17 +110,8 @@ export function ParamPanel() {
 
       {/* Moderation */}
       <div className={styles.field}>
-        <label className={styles.label} htmlFor="param-mod">Moderation</label>
-        <select
-          id="param-mod"
-          className={styles.select}
-          value={params.moderation}
-          onChange={(e) => setParam('moderation', e.target.value as typeof params.moderation)}
-        >
-          {PARAM_OPTIONS.moderation.map((o) => (
-            <option key={o.value} value={o.value}>{o.label}</option>
-          ))}
-        </select>
+        <span className={styles.label}>Moderation</span>
+        <output className={styles.readOnlyValue} aria-label="Moderation">Provider controlled</output>
       </div>
 
       {/* Mode */}

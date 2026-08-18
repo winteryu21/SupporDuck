@@ -21,7 +21,7 @@ export type PromptMode = (typeof PROMPT_MODES)[number]
 
 export const DEFAULT_ORCHESTRATOR_MODEL = 'gpt-5.6-terra'
 export const DEFAULT_TEXT_MODEL = DEFAULT_ORCHESTRATOR_MODEL
-export const PIPELINE_VERSION = 'oauth-images-v1'
+export const PIPELINE_VERSION = 'oauth-images-v2'
 export const MAX_AUTO_RETRIES = 4
 export const MAX_IMAGES_PER_JOB = 8
 
@@ -80,7 +80,7 @@ export const generateRequestSchema = z.object({
   quality: z.enum(['auto', 'low', 'medium', 'high']).default('auto'),
   size: sizeSchema.default('auto'),
   format: z.enum(IMAGE_FORMATS).default('png'),
-  moderation: z.enum(['auto', 'low']).default('low'),
+  moderation: z.literal('provider_default').default('provider_default'),
   references: z.array(z.string().min(1).max(30_000_000)).max(5).default([]),
   background: z.enum(['auto', 'opaque']).default('auto'),
   encodingQuality: z.number().int().min(1).max(100).optional(),
@@ -216,7 +216,10 @@ export type CapabilitiesResponse = {
     formats: ImageFormat[]
     qualities: Array<'auto' | 'low' | 'medium' | 'high'>
     backgrounds: Array<'auto' | 'opaque'>
-    moderation: Array<'low' | 'auto'>
+    moderation: {
+      configurable: false
+      control: 'provider'
+    }
     maxImages: number
     size: {
       maxEdge: number

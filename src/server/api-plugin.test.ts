@@ -24,7 +24,7 @@ const capabilities: CapabilitiesResponse = {
     formats: ['png', 'jpeg', 'webp'],
     qualities: ['auto', 'low', 'medium', 'high'],
     backgrounds: ['auto', 'opaque'],
-    moderation: ['low', 'auto'],
+    moderation: { configurable: false, control: 'provider' },
     maxImages: 8,
     size: {
       maxEdge: 3840,

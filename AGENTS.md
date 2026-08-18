@@ -96,6 +96,9 @@ responsive layouts. Required verification commands are `npm run lint`,
 - **Do NOT request `image_generation` through OAuth `/v1/responses`.** The Codex
   upstream strips that hosted tool. Use the OAuth proxy's supported
   `/v1/images/generations` and `/v1/images/edits` routes with `gpt-image-2`.
+- **Do NOT send `moderation` or `n` to ChatGPT OAuth Images.** Those public API
+  options are unsupported here. Moderation is provider-controlled, while image
+  count is implemented as separate persistent queue items.
 - **Do NOT strip or omit existing comments/docstrings** when editing files.
 - **Do NOT use Tailwind.** Styling is vanilla CSS Modules with design tokens.
 
@@ -119,7 +122,9 @@ Five prompt stages are stored per schema-v3 image:
 Faithful requires `approved === original`. Assisted enhancement never creates a
 job until the user reviews it. Assisted uses a versioned developer instruction
 in a text-only Responses call; both modes then send the approved prompt directly
-to OAuth Images. Generation performs no hidden app-owned prompt rewrite or web search.
+to OAuth Images. Provider-default requests send only `model` and `prompt`; explicit
+quality, size, or opaque background values are added only when selected. Generation
+performs no hidden app-owned prompt rewrite or web search.
 
 ### Request Queue (`job-repository.ts`, `job-runner.ts`)
 - Jobs and per-image items persist in `~/.supporduck/supporduck.sqlite`.

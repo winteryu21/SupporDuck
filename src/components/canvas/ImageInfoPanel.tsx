@@ -107,6 +107,7 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
   const warnings = Array.isArray(meta?.warningCodes)
     ? meta.warningCodes.filter((warning): warning is string => typeof warning === 'string')
     : []
+  const moderation = firstString(request?.moderation, meta?.moderation)
   const providerTransport = firstString(providerOutput?.transport)
   const imageBackend = providerTransport?.startsWith('oauth_images_')
     ? 'OAuth Images API'
@@ -215,7 +216,10 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
                   warning={!isV3 && warnings.includes('OUTPUT_FORMAT_MISMATCH')}
                 />
                 <Param label="Background" value={firstString(request?.background, meta.background) ?? 'auto'} />
-                <Param label="Moderation" value={firstString(request?.moderation, meta.moderation) ?? 'Unknown'} />
+                <Param
+                  label="Moderation"
+                  value={moderation === 'provider_default' ? 'Provider controlled' : moderation ?? 'Unknown'}
+                />
                 {encodingQuality !== null && (
                   <Param label="Encoding Quality" value={`${encodingQuality}%`} />
                 )}
