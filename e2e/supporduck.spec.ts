@@ -43,11 +43,13 @@ const imageMetadata = {
     mode: 'assisted',
   },
   developerInstruction: {
-    text: 'Relay the approved prompt verbatim.',
-    version: 'image-relay-v1',
+    text: 'Enhance the prompt for image generation.',
+    version: 'prompt-enhancer-v1',
+    stage: 'enhancement',
   },
   request: {
     orchestratorModel: 'gpt-5.6-terra',
+    imageModel: 'gpt-image-2',
     quality: 'high',
     size: '1024x1232',
     format: 'webp',
@@ -57,7 +59,7 @@ const imageMetadata = {
     referenceCount: 0,
   },
   providerOutput: {
-    transport: 'oauth_responses_image_generation',
+    transport: 'oauth_images_generation',
     responseId: 'resp_e2e_provenance',
     imageModel: null,
     width: 1024,
@@ -96,7 +98,7 @@ const runningJob = {
     useQualityGuide: false,
     useStyleGuide: false,
     referenceCount: 0,
-    pipelineVersion: 'oauth-responses-v1',
+    pipelineVersion: 'oauth-images-v1',
   },
   status: 'running',
   outcome: null,
@@ -187,7 +189,12 @@ async function mockRuntime(page: Page, options: MockRuntimeOptions = {}): Promis
     body: JSON.stringify({
       orchestratorModels: ['gpt-5.6-terra', 'gpt-5.6-sol', 'gpt-5.6-luna'],
       defaults: { orchestratorModel: 'gpt-5.6-terra' },
-      imageBackend: { type: 'managed', label: 'Managed by OpenAI' },
+      imageBackend: {
+        type: 'managed',
+        label: 'gpt-image-2',
+        model: 'gpt-image-2',
+        transport: 'oauth_images',
+      },
       image: {
         formats: ['png', 'jpeg', 'webp'],
         qualities: ['auto', 'low', 'medium', 'high'],
@@ -314,7 +321,7 @@ test('reviews, edits, and approves an Assisted prompt', async ({ page }, testInf
 
   await page.getByRole('button', { name: /Parameters/ }).click()
   await page.getByRole('button', { name: 'Assisted', exact: true }).click()
-  await page.getByLabel('Orchestrator model').selectOption('gpt-5.6-sol')
+  await page.getByLabel('Enhancer model').selectOption('gpt-5.6-sol')
   const original = 'An editorial product photograph'
   await page.getByPlaceholder('Describe the image you want to generate...').fill(original)
   await page.getByRole('button', { name: 'Review & Generate' }).click()

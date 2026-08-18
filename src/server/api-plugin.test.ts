@@ -14,7 +14,12 @@ import { JobRunner } from './job-runner.ts'
 const capabilities: CapabilitiesResponse = {
   orchestratorModels: ['gpt-5.6-terra'],
   defaults: { orchestratorModel: 'gpt-5.6-terra' },
-  imageBackend: { type: 'managed', label: 'Managed by OpenAI' },
+  imageBackend: {
+    type: 'managed',
+    label: 'gpt-image-2',
+    model: 'gpt-image-2',
+    transport: 'oauth_images',
+  },
   image: {
     formats: ['png', 'jpeg', 'webp'],
     qualities: ['auto', 'low', 'medium', 'high'],
@@ -104,7 +109,11 @@ describe('durable job API', () => {
         'gpt-5.5',
       ],
       defaults: { orchestratorModel: 'gpt-5.6-terra' },
-      imageBackend: { type: 'managed' },
+      imageBackend: {
+        type: 'managed',
+        model: 'gpt-image-2',
+        transport: 'oauth_images',
+      },
     })
   })
 
@@ -266,7 +275,7 @@ describe('durable job API', () => {
     expect(repository?.listJobs(null)).toHaveLength(0)
   })
 
-  it('preserves Faithful prompt bytes and never substitutes an unavailable model', async () => {
+  it('preserves Faithful prompt bytes without requiring an enhancer model', async () => {
     const baseUrl = await startApi()
     const original = '  Exact prompt\nwith trailing space. '
     const created = await fetch(`${baseUrl}/api/generate`, {
@@ -285,7 +294,7 @@ describe('durable job API', () => {
       request: { prompt: original, approvedPrompt: original },
     })
 
-    const unsupported = await fetch(`${baseUrl}/api/generate`, {
+    const unusedEnhancer = await fetch(`${baseUrl}/api/generate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -295,8 +304,21 @@ describe('durable job API', () => {
         orchestratorModel: 'gpt-5.6-sol',
       }),
     })
-    expect(unsupported.status).toBe(400)
-    await expect(unsupported.json()).resolves.toMatchObject({
+    expect(unusedEnhancer.status).toBe(202)
+
+    const unsupportedAssisted = await fetch(`${baseUrl}/api/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: 'Prompt',
+        enhancedPrompt: 'Enhanced prompt',
+        approvedPrompt: 'Enhanced prompt',
+        promptMode: 'assisted',
+        orchestratorModel: 'gpt-5.6-sol',
+      }),
+    })
+    expect(unsupportedAssisted.status).toBe(400)
+    await expect(unsupportedAssisted.json()).resolves.toMatchObject({
       code: 'UNSUPPORTED_ORCHESTRATOR_MODEL',
     })
   })

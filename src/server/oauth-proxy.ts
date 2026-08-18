@@ -48,9 +48,19 @@ async function loadModels(): Promise<string[]> {
   }
 }
 
-/** Verify health, model discovery, and the Responses route without generating content. */
+async function routeExists(path: string): Promise<boolean> {
+  const response = await fetchWithTimeout(`${OAUTH_PROXY_URL}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  })
+  const body = await response.text()
+  return !(response.status === 404 && body.toLowerCase().includes('route not found'))
+}
+
+/** Verify health, model discovery, and both required non-generative routes. */
 async function probeExistingProxy(
-  checkResponsesRoute = true,
+  checkRoutes = true,
 ): Promise<{ compatible: boolean; present: boolean; models: string[] }> {
   try {
     const health = await fetchWithTimeout(`${OAUTH_PROXY_URL}/health`)
@@ -58,19 +68,17 @@ async function probeExistingProxy(
 
     const models = await loadModels()
     if (models.length === 0) return { compatible: false, present: true, models: [] }
-    if (!checkResponsesRoute) return { compatible: true, present: true, models }
+    if (!checkRoutes) return { compatible: true, present: true, models }
 
-    const routeProbe = await fetchWithTimeout(`${OAUTH_PROXY_URL}/v1/responses`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{}',
-    })
-    const body = await routeProbe.text()
-    const routeMissing = routeProbe.status === 404 && body.toLowerCase().includes('route not found')
+    const [responsesRoute, imagesRoute] = await Promise.all([
+      routeExists('/v1/responses'),
+      routeExists('/v1/images/generations'),
+    ])
+    const compatible = responsesRoute && imagesRoute
     return {
-      compatible: !routeMissing,
+      compatible,
       present: true,
-      models: routeMissing ? [] : models,
+      models: compatible ? models : [],
     }
   } catch {
     return { compatible: false, present: false, models: [] }

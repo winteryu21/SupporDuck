@@ -34,7 +34,7 @@ import {
   startOAuthProxy,
   stopOAuthProxy,
 } from './oauth-proxy.ts'
-import { OAUTH_PROXY_PORT } from './constants.ts'
+import { DEFAULT_IMAGE_MODEL, OAUTH_PROXY_PORT } from './constants.ts'
 
 const MAX_BODY_BYTES = 160 * 1024 * 1024
 const MAX_CONCURRENT = 3
@@ -198,13 +198,19 @@ export function buildCapabilities(reported: string[]): CapabilitiesResponse {
   const defaultModel = orchestratorModels.includes(DEFAULT_ORCHESTRATOR_MODEL)
     ? DEFAULT_ORCHESTRATOR_MODEL
     : orchestratorModels[0] ?? null
+  const imageModel = reported.includes(DEFAULT_IMAGE_MODEL) ? DEFAULT_IMAGE_MODEL : null
 
   return {
     orchestratorModels,
     defaults: {
       orchestratorModel: defaultModel,
     },
-    imageBackend: { type: 'managed', label: 'Managed by OpenAI' },
+    imageBackend: {
+      type: 'managed',
+      label: imageModel ?? 'GPT Image unavailable',
+      model: imageModel,
+      transport: 'oauth_images',
+    },
     image: {
       formats: [...IMAGE_FORMATS],
       qualities: ['auto', 'low', 'medium', 'high'],
@@ -235,6 +241,16 @@ function assertSupportedOrchestrator(
       400,
       'UNSUPPORTED_ORCHESTRATOR_MODEL',
       `${model} is not available from the OAuth proxy`,
+    )
+  }
+}
+
+function assertImageBackend(capabilities: CapabilitiesResponse): void {
+  if (!capabilities.imageBackend.model) {
+    throw new HttpError(
+      503,
+      'IMAGE_BACKEND_UNAVAILABLE',
+      `${DEFAULT_IMAGE_MODEL} is not available from the OAuth proxy`,
     )
   }
 }
@@ -368,7 +384,10 @@ export async function handleApiRoute(
     }
 
     const capabilities = await (options.capabilities ?? readCapabilities)()
-    assertSupportedOrchestrator(parsed.data.orchestratorModel, capabilities)
+    assertImageBackend(capabilities)
+    if (parsed.data.promptMode === 'assisted') {
+      assertSupportedOrchestrator(parsed.data.orchestratorModel, capabilities)
+    }
     const job = repository.createJob(parsed.data)
     runner.wake()
     json(res, 202, { jobId: job.id })

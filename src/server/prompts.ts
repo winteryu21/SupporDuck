@@ -1,9 +1,4 @@
-export const IMAGE_RELAY_DEVELOPER_PROMPT_VERSION = 'image-relay-v1'
-
-/** Keep generation orchestration explicit and avoid an app-owned hidden rewrite. */
-export const IMAGE_RELAY_DEVELOPER_PROMPT =
-  'Call the image_generation tool exactly once. Copy the user\'s input text verbatim into the tool prompt: ' +
-  'do not add, remove, reorder, translate, paraphrase, summarize, or censor it. Do not answer with text.'
+export const PROMPT_ENHANCER_DEVELOPER_PROMPT_VERSION = 'prompt-enhancer-v1'
 
 const ENHANCER_PROMPT =
   'Rewrite the user request into one precise, production-ready image generation prompt. ' +

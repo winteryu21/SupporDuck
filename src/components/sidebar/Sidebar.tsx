@@ -185,7 +185,10 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
   const customSizeError = size === 'custom' ? validateCustomSize(customWidth, customHeight) : null
   const capabilityError = useMemo(() => {
     if (!capabilities) return null
-    if (!capabilities.orchestratorModels.includes(orchestratorModel)) {
+    if (!capabilities.imageBackend.model) {
+      return 'gpt-image-2 is not available from the OAuth proxy.'
+    }
+    if (promptMode === 'assisted' && !capabilities.orchestratorModels.includes(orchestratorModel)) {
       return `${orchestratorModel} is not available from the OAuth proxy.`
     }
     if (!capabilities.image.formats.includes(format)) return `${format.toUpperCase()} is not supported by this image model.`
@@ -193,7 +196,7 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
       return `${background} background is not supported by the managed image backend.`
     }
     return null
-  }, [background, capabilities, format, orchestratorModel])
+  }, [background, capabilities, format, orchestratorModel, promptMode])
   const healthError = health && !health.ok
     ? health.oauth.error ?? 'OAuth proxy is unavailable.'
     : null
@@ -201,6 +204,7 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
 
   const orchestratorModels = capabilities?.orchestratorModels
     ?? PARAM_OPTIONS.orchestratorModel.map((option) => option.value)
+  const imageBackendLabel = capabilities?.imageBackend.label ?? 'gpt-image-2'
 
   const handlePromptChange = (value: string) => {
     setPrompt(value)
@@ -357,15 +361,16 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
         <div className={styles.modelSelects}>
           <label className={styles.compactField}>
             <span>Image</span>
-            <span className={styles.managedBackend}>Managed by OpenAI</span>
+            <span className={styles.managedBackend}>{imageBackendLabel}</span>
           </label>
           <label className={styles.compactField}>
-            <span>Orchestrator</span>
+            <span>Enhancer</span>
             <select
               className={styles.modelSelect}
               value={orchestratorModel}
               onChange={(event) => useParamStore.getState().setParam('orchestratorModel', event.target.value)}
-              aria-label="Orchestrator model"
+              aria-label="Enhancer model"
+              title="Used for Assisted prompt enhancement"
             >
               {!orchestratorModels.includes(orchestratorModel) && (
                 <option value={orchestratorModel}>{orchestratorModel} (unavailable)</option>
@@ -388,7 +393,7 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
           }}
         />
         <p className={styles.paramSummary}>
-          Managed by OpenAI · {resolvedSize.replace('x', '×')} · {quality} · {n} image{n === 1 ? '' : 's'}
+          {imageBackendLabel} · {resolvedSize.replace('x', '×')} · {quality} · {n} image{n === 1 ? '' : 's'}
         </p>
         {validationError && <p className={styles.validationError}>{validationError}</p>}
         <button

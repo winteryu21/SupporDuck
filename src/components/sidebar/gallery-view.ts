@@ -1,4 +1,5 @@
 import type { HistoryEntry } from '../../api/client.ts'
+import { DEFAULT_ORCHESTRATOR_MODEL } from '../../shared/contracts.ts'
 import type { GalleryView, GenerateParams } from '../../stores/useRequestStore.ts'
 
 function quality(value: string): NonNullable<GenerateParams['quality']> {
@@ -33,10 +34,9 @@ export function entryToGalleryView(entry: HistoryEntry): GalleryView {
       approvedPrompt: provenance?.approved ?? entry.prompt,
       enhancedPrompt: provenance?.enhanced ?? (promptMode === 'faithful' ? null : entry.prompt),
       promptMode,
-      orchestratorModel: request?.orchestratorModel
-        ?? entry.requested?.orchestratorModel
-        ?? entry.requested?.model
-        ?? entry.model,
+      orchestratorModel: request
+        ? request.orchestratorModel ?? DEFAULT_ORCHESTRATOR_MODEL
+        : entry.requested?.orchestratorModel ?? entry.requested?.model ?? entry.model,
       background: background(request?.background ?? entry.background),
       moderation: (request?.moderation ?? entry.moderation) === 'low' ? 'low' : 'auto',
       encodingQuality: request?.encodingQuality ?? entry.outputCompression ?? undefined,

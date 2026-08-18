@@ -45,7 +45,7 @@ export type ImageMeta = {
     format: ImageFormat
     model: string
     imageModel?: string | null
-    orchestratorModel?: string
+    orchestratorModel?: string | null
   }
   actual?: {
     width: number | null
@@ -65,9 +65,11 @@ export type ImageMeta = {
   developerInstruction?: {
     text: string
     version: string
+    stage?: 'enhancement'
   }
   request?: {
-    orchestratorModel: string
+    orchestratorModel: string | null
+    imageModel?: string
     quality: string
     size: string
     format: ImageFormat
@@ -77,7 +79,7 @@ export type ImageMeta = {
     referenceCount: number
   }
   providerOutput?: {
-    transport: 'oauth_responses_image_generation'
+    transport: 'oauth_responses_image_generation' | 'oauth_images_generation' | 'oauth_images_edit'
     responseId: string | null
     imageModel: string | null
     width: number | null
@@ -102,16 +104,18 @@ export type SaveImageOpts = {
   sentPrompt: string
   revisedPrompt: string | null
   promptMode: 'faithful' | 'assisted'
-  developerPrompt: string
-  developerPromptVersion: string
+  developerPrompt: string | null
+  developerPromptVersion: string | null
   quality: string
   size: string
   format: ImageFormat
   background?: string | null
   encodingQuality?: number | null
   moderation: string
-  orchestratorModel: string
+  orchestratorModel: string | null
+  requestedImageModel: string
   providerImageModel: string | null
+  transport: 'oauth_images_generation' | 'oauth_images_edit'
   moderationDetails: Record<string, unknown> | null
   referenceCount: number
   workspaceId: string | null
@@ -315,6 +319,7 @@ export function buildImageMetadata(
   opts: SaveImageOpts,
   prepared: PreparedImageOutput,
 ): ImageMeta {
+  const compatibilityModel = opts.orchestratorModel ?? opts.requestedImageModel
   return {
     schemaVersion: 3,
     filename,
@@ -328,9 +333,9 @@ export function buildImageMetadata(
     background: opts.background ?? null,
     outputCompression: opts.encodingQuality ?? null,
     moderation: opts.moderation,
-    model: opts.orchestratorModel,
+    model: compatibilityModel,
     imageModel: opts.providerImageModel,
-    provider: 'oauth-responses',
+    provider: 'oauth-images',
     workspaceId: opts.workspaceId,
     createdAt: Date.now(),
     usage: opts.usage,
@@ -339,8 +344,8 @@ export function buildImageMetadata(
     requested: {
       size: opts.size,
       format: opts.format,
-      model: opts.orchestratorModel,
-      imageModel: opts.providerImageModel,
+      model: compatibilityModel,
+      imageModel: opts.requestedImageModel,
       orchestratorModel: opts.orchestratorModel,
     },
     actual: {
@@ -358,12 +363,18 @@ export function buildImageMetadata(
       revised: opts.revisedPrompt,
       mode: opts.promptMode,
     },
-    developerInstruction: {
-      text: opts.developerPrompt,
-      version: opts.developerPromptVersion,
-    },
+    ...(opts.developerPrompt && opts.developerPromptVersion
+      ? {
+          developerInstruction: {
+            text: opts.developerPrompt,
+            version: opts.developerPromptVersion,
+            stage: 'enhancement' as const,
+          },
+        }
+      : {}),
     request: {
       orchestratorModel: opts.orchestratorModel,
+      imageModel: opts.requestedImageModel,
       quality: opts.quality,
       size: opts.size,
       format: opts.format,
@@ -373,7 +384,7 @@ export function buildImageMetadata(
       referenceCount: opts.referenceCount,
     },
     providerOutput: {
-      transport: 'oauth_responses_image_generation',
+      transport: opts.transport,
       responseId: opts.responseId,
       imageModel: opts.providerImageModel,
       width: prepared.provider.width,

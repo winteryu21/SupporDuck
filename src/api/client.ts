@@ -210,9 +210,11 @@ export type HistoryEntry = {
   developerInstruction?: {
     text: string
     version: string
+    stage?: 'enhancement'
   }
   request?: {
-    orchestratorModel: string
+    orchestratorModel: string | null
+    imageModel?: string
     quality: string
     size: string
     format: ImageFormat
@@ -222,7 +224,7 @@ export type HistoryEntry = {
     referenceCount: number
   }
   providerOutput?: {
-    transport: 'oauth_responses_image_generation'
+    transport: 'oauth_responses_image_generation' | 'oauth_images_generation' | 'oauth_images_edit'
     responseId: string | null
     imageModel: string | null
     width: number | null

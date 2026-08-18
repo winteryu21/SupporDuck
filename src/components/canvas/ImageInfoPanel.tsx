@@ -107,6 +107,12 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
   const warnings = Array.isArray(meta?.warningCodes)
     ? meta.warningCodes.filter((warning): warning is string => typeof warning === 'string')
     : []
+  const providerTransport = firstString(providerOutput?.transport)
+  const imageBackend = providerTransport?.startsWith('oauth_images_')
+    ? 'OAuth Images API'
+    : providerTransport === 'oauth_responses_image_generation'
+      ? 'OAuth Responses image tool'
+      : firstString(meta?.provider) ?? 'Unknown'
 
   return (
     <div className={styles.overlay}>
@@ -143,12 +149,17 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
                   label="Sent to OpenAI"
                   text={firstString(provenance.sent) ?? '—'}
                 />
-                {typeof provenance.revised === 'string' && provenance.revised.length > 0 && (
-                  <PromptSection label="Revised by OpenAI" text={provenance.revised} />
-                )}
+                <PromptSection
+                  label="Revised by OpenAI"
+                  text={typeof provenance.revised === 'string' && provenance.revised.length > 0
+                    ? provenance.revised
+                    : 'Not reported by provider'}
+                />
                 {typeof developerInstruction?.text === 'string' && (
                   <PromptSection
-                    label={`Developer Instruction (${firstString(developerInstruction.version) ?? 'unversioned'})`}
+                    label={`${developerInstruction.stage === 'enhancement'
+                      ? 'Enhancer Instruction'
+                      : 'Developer Instruction'} (${firstString(developerInstruction.version) ?? 'unversioned'})`}
                     text={developerInstruction.text}
                   />
                 )}
@@ -174,14 +185,15 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
               <div className={styles.paramsGrid}>
                 <Param
                   label="Orchestrator"
-                  value={firstString(
-                    request?.orchestratorModel,
-                    requested?.orchestratorModel,
-                    requested?.model,
-                    meta.model,
-                  ) ?? 'Unknown'}
+                  value={isV3
+                    ? firstString(request?.orchestratorModel) ?? 'Not used (Faithful)'
+                    : firstString(requested?.orchestratorModel, requested?.model, meta.model) ?? 'Unknown'}
                 />
-                <Param label="Image Backend" value="Managed by OpenAI" />
+                <Param label="Image Backend" value={imageBackend} />
+                <Param
+                  label="Requested Image Model"
+                  value={firstString(request?.imageModel, requested?.imageModel) ?? 'Not recorded'}
+                />
                 <Param
                   label="Provider Image Model"
                   value={firstString(providerOutput?.imageModel, actual?.model, meta.imageModel) ?? 'Not reported'}

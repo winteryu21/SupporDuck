@@ -21,7 +21,7 @@ export type PromptMode = (typeof PROMPT_MODES)[number]
 
 export const DEFAULT_ORCHESTRATOR_MODEL = 'gpt-5.6-terra'
 export const DEFAULT_TEXT_MODEL = DEFAULT_ORCHESTRATOR_MODEL
-export const PIPELINE_VERSION = 'oauth-responses-v1'
+export const PIPELINE_VERSION = 'oauth-images-v1'
 export const MAX_AUTO_RETRIES = 4
 export const MAX_IMAGES_PER_JOB = 8
 
@@ -208,7 +208,9 @@ export type CapabilitiesResponse = {
   }
   imageBackend: {
     type: 'managed'
-    label: 'Managed by OpenAI'
+    label: string
+    model: string | null
+    transport: 'oauth_images'
   }
   image: {
     formats: ImageFormat[]

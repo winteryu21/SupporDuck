@@ -121,7 +121,7 @@ function JobViewer({ job }: { job: RequestItem }) {
             {status}
           </span>
         </div>
-        <span className={styles.jobModel}>Managed by OpenAI · {job.request.size.replace('x', '×')}</span>
+        <span className={styles.jobModel}>GPT Image via OAuth · {job.request.size.replace('x', '×')}</span>
       </div>
       <div className={styles.jobViewport}>
         <div className={styles.jobHeader}>

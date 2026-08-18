@@ -1,8 +1,5 @@
-import { OAUTH_PROXY_URL } from './constants.ts'
-import {
-  IMAGE_RELAY_DEVELOPER_PROMPT,
-  buildEnhancerPrompt,
-} from './prompts.ts'
+import { DEFAULT_IMAGE_MODEL, OAUTH_PROXY_URL } from './constants.ts'
+import { buildEnhancerPrompt } from './prompts.ts'
 import { ensureOAuthReady } from './oauth-proxy.ts'
 import type {
   NormalizedEnhancePromptRequest,
@@ -44,14 +41,32 @@ export type ResponsesApiResponse = ErrorPayload & {
   usage?: Record<string, unknown>
 }
 
+type ImageResponseData = {
+  b64_json?: string
+  revised_prompt?: string
+  moderation_details?: ModerationDetails
+}
+
+export type ImagesApiResponse = ErrorPayload & {
+  id?: string
+  model?: string
+  data?: ImageResponseData[]
+  usage?: Record<string, unknown>
+  moderation_details?: ModerationDetails
+}
+
+export type ImageTransport = 'oauth_images_generation' | 'oauth_images_edit'
+
 export type ProviderImageResult = {
   b64: string
   revisedPrompt: string | null
   usage: Record<string, unknown> | null
   responseId: string | null
   textPrompt: string
+  requestedImageModel: string
   imageModel: string | null
   moderationDetails: ModerationDetails | null
+  transport: ImageTransport
 }
 
 export class ProviderError extends Error {
@@ -170,54 +185,58 @@ function detectReferenceMime(buffer: Buffer): string | null {
   return null
 }
 
-function referenceContent(references: string[]): Array<Record<string, string>> {
+function referenceFiles(references: string[]): Array<{ bytes: ArrayBuffer; mime: string }> {
   return references.map((encoded) => {
     const buffer = Buffer.from(encoded, 'base64')
     const mime = detectReferenceMime(buffer)
     if (!mime) {
       throw new ProviderError('Reference image must be PNG, JPEG, or WebP', 400, 'invalid_reference_image', null)
     }
-    return {
-      type: 'input_image',
-      image_url: `data:${mime};base64,${encoded}`,
-      detail: 'auto',
-    }
+    const bytes = new ArrayBuffer(buffer.length)
+    new Uint8Array(bytes).set(buffer)
+    return { bytes, mime }
   })
 }
 
-/** Build the exact OAuth Responses payload used for one queued image item. */
+/** Build one OAuth Images generation request without local encoding options. */
 export function buildImageGenerationPayload(request: NormalizedGenerateRequest): Record<string, unknown> {
   return {
-    model: request.orchestratorModel,
-    input: [
-      {
-        role: 'developer',
-        content: IMAGE_RELAY_DEVELOPER_PROMPT,
-      },
-      {
-        role: 'user',
-        content: [
-          ...referenceContent(request.references),
-          { type: 'input_text', text: request.approvedPrompt },
-        ],
-      },
-    ],
-    tools: [{
-      type: 'image_generation',
-      quality: request.quality,
-      size: request.size,
-      moderation: request.moderation,
-      background: request.background,
-    }],
-    // Codex OAuth rejects named choices for built-in tools. With one tool,
-    // `required` still guarantees that image_generation is called.
-    tool_choice: 'required',
-    stream: false,
+    model: DEFAULT_IMAGE_MODEL,
+    prompt: request.approvedPrompt,
+    quality: request.quality,
+    size: request.size,
+    moderation: request.moderation,
+    background: request.background,
+    n: 1,
   }
 }
 
-/** Parse a completed Responses object without inferring an image model. */
-export function parseImageGenerationResponse(body: ResponsesApiResponse): ProviderImageResult {
+/** Build the multipart OAuth Images edit request used for reference images. */
+export function buildImageEditPayload(request: NormalizedGenerateRequest): FormData {
+  const form = new FormData()
+  form.set('model', DEFAULT_IMAGE_MODEL)
+  form.set('prompt', request.approvedPrompt)
+  form.set('quality', request.quality)
+  form.set('size', request.size)
+  form.set('moderation', request.moderation)
+  form.set('background', request.background)
+  form.set('n', '1')
+  referenceFiles(request.references).forEach((reference, index) => {
+    const extension = reference.mime === 'image/jpeg' ? 'jpg' : reference.mime.split('/')[1]
+    form.append(
+      'image[]',
+      new Blob([reference.bytes], { type: reference.mime }),
+      `reference-${index + 1}.${extension}`,
+    )
+  })
+  return form
+}
+
+/** Parse an OAuth Images response without inferring an unreported provider model. */
+export function parseImageGenerationResponse(
+  body: ImagesApiResponse,
+  transport: ImageTransport = 'oauth_images_generation',
+): ProviderImageResult {
   if (body.error) {
     throw new ProviderError(
       body.error.message ?? 'OpenAI returned an error',
@@ -228,40 +247,53 @@ export function parseImageGenerationResponse(body: ResponsesApiResponse): Provid
     )
   }
 
-  const imageCall = (body.output ?? []).find((output) => (
-    output.type === 'image_generation_call' && typeof output.result === 'string' && output.result.length > 0
+  const image = (body.data ?? []).find((item) => (
+    typeof item.b64_json === 'string' && item.b64_json.length > 0
   ))
-  if (!imageCall?.result) {
-    const refusal = extractRefusal(body)
-    const text = refusal ?? extractOutputText(body)
-    if (text) throw new ProviderError(text, 422, 'safety_refusal', null)
-    throw new ProviderError('Responses API returned no generated image', 422, 'empty_response', null)
+  if (!image?.b64_json) {
+    throw new ProviderError('Images API returned no generated image', 422, 'empty_response', null)
   }
 
   return {
-    b64: imageCall.result,
-    revisedPrompt: imageCall.revised_prompt ?? null,
+    b64: image.b64_json,
+    revisedPrompt: image.revised_prompt ?? null,
     usage: body.usage ?? null,
     responseId: body.id ?? null,
     textPrompt: '',
-    imageModel: null,
-    moderationDetails: imageCall.moderation_details ?? null,
+    requestedImageModel: DEFAULT_IMAGE_MODEL,
+    imageModel: body.model ?? null,
+    moderationDetails: image.moderation_details ?? body.moderation_details ?? null,
+    transport,
   }
 }
 
-/** Generate one image through OAuth Responses and its managed image tool. */
+/** Generate or edit one image through the OAuth proxy's supported Images routes. */
 export async function generateImage(
   request: NormalizedGenerateRequest,
   signal: AbortSignal,
   transport: ProviderTransport = providerFetch,
 ): Promise<ProviderImageResult> {
-  const response = await transport('/v1/responses', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(buildImageGenerationPayload(request)),
-  }, signal)
-  const parsed = parseImageGenerationResponse(await response.json() as ResponsesApiResponse)
-  return { ...parsed, textPrompt: request.approvedPrompt }
+  const editing = request.references.length > 0
+  const response = await transport(
+    editing ? '/v1/images/edits' : '/v1/images/generations',
+    editing
+      ? { method: 'POST', body: buildImageEditPayload(request) }
+      : {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(buildImageGenerationPayload(request)),
+        },
+    signal,
+  )
+  const parsed = parseImageGenerationResponse(
+    await response.json() as ImagesApiResponse,
+    editing ? 'oauth_images_edit' : 'oauth_images_generation',
+  )
+  return {
+    ...parsed,
+    responseId: parsed.responseId ?? response.headers.get('x-request-id'),
+    textPrompt: request.approvedPrompt,
+  }
 }
 
 /** Run the explicit Assisted-mode prompt enhancement pass before creating a job. */
