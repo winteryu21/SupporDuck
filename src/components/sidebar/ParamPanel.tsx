@@ -1,6 +1,19 @@
+import { useRef, useState } from 'react'
 import { Minus, Plus } from 'lucide-react'
+import {
+  MAX_IMAGE_CONCURRENCY,
+  MIN_IMAGE_CONCURRENCY,
+  type PromptMode,
+} from '../../shared/contracts.ts'
 import { useParamStore, PARAM_OPTIONS, validateCustomSize } from '../../stores/useParamStore.ts'
+import { useRuntimeStore } from '../../stores/useRuntimeStore.ts'
 import styles from './ParamPanel.module.css'
+
+const MODE_TITLES: Record<PromptMode, string> = {
+  direct: 'Send the prompt directly through OAuth Images without an orchestrator',
+  preserve: 'Use an orchestrator instructed to relay the prompt verbatim',
+  adaptive: 'Allow an orchestrator to interpret and enrich the prompt before generation',
+}
 
 /**
  * Parameter controls for image generation.
@@ -8,7 +21,26 @@ import styles from './ParamPanel.module.css'
  */
 export function ParamPanel() {
   const params = useParamStore()
-  const { setParam } = params
+  const { setParam, setPromptMode } = params
+  const settings = useRuntimeStore((state) => state.settings)
+  const settingsSaving = useRuntimeStore((state) => state.settingsSaving)
+  const updateMaxConcurrent = useRuntimeStore((state) => state.updateMaxConcurrent)
+  const [settingsError, setSettingsError] = useState<string | null>(null)
+  const concurrencyInput = useRef<HTMLInputElement>(null)
+
+  const commitConcurrency = (value: number) => {
+    if (!Number.isInteger(value) || value < MIN_IMAGE_CONCURRENCY || value > MAX_IMAGE_CONCURRENCY) {
+      setSettingsError(`Enter a value from ${MIN_IMAGE_CONCURRENCY} to ${MAX_IMAGE_CONCURRENCY}`)
+      return
+    }
+    setSettingsError(null)
+    void updateMaxConcurrent(value).catch(() => {
+      setSettingsError('Failed to update parallel image limit')
+      if (concurrencyInput.current) {
+        concurrencyInput.current.value = String(settings?.maxConcurrent ?? '')
+      }
+    })
+  }
 
   const showCompression = params.format === 'webp' || params.format === 'jpeg'
   return (
@@ -110,8 +142,21 @@ export function ParamPanel() {
 
       {/* Moderation */}
       <div className={styles.field}>
-        <span className={styles.label}>Moderation</span>
-        <output className={styles.readOnlyValue} aria-label="Moderation">Provider controlled</output>
+        <label className={styles.label} htmlFor="param-moderation">Moderation</label>
+        {params.promptMode === 'direct' ? (
+          <output className={styles.readOnlyValue} id="param-moderation">Provider controlled</output>
+        ) : (
+          <select
+            id="param-moderation"
+            className={styles.select}
+            value={params.moderation}
+            onChange={(e) => setParam('moderation', e.target.value as 'low' | 'auto')}
+          >
+            {PARAM_OPTIONS.moderation.map((option) => (
+              <option key={option.value} value={option.value}>{option.label}</option>
+            ))}
+          </select>
+        )}
       </div>
 
       {/* Mode */}
@@ -124,12 +169,68 @@ export function ParamPanel() {
               className={`${styles.segment} ${params.promptMode === option.value ? styles.segmentActive : ''}`}
               type="button"
               aria-pressed={params.promptMode === option.value}
-              onClick={() => setParam('promptMode', option.value)}
+              title={MODE_TITLES[option.value]}
+              onClick={() => setPromptMode(option.value)}
             >
               {option.label}
             </button>
           ))}
         </div>
+      </div>
+
+      {/* Global queue concurrency */}
+      <div className={styles.field}>
+        <label className={styles.label} htmlFor="param-concurrency">Parallel images</label>
+        <div className={styles.counterRow}>
+          <button
+            className={styles.counterBtn}
+            type="button"
+            disabled={!settings || settingsSaving || settings.maxConcurrent <= MIN_IMAGE_CONCURRENCY}
+            onClick={() => commitConcurrency((settings?.maxConcurrent ?? MIN_IMAGE_CONCURRENCY) - 1)}
+            aria-label="Decrease parallel image limit"
+            title="Decrease parallel image limit"
+          >
+            <Minus size={15} aria-hidden="true" />
+          </button>
+          <input
+            key={settings?.maxConcurrent ?? 'loading'}
+            ref={concurrencyInput}
+            id="param-concurrency"
+            className={styles.counterInput}
+            type="number"
+            min={MIN_IMAGE_CONCURRENCY}
+            max={MAX_IMAGE_CONCURRENCY}
+            defaultValue={settings?.maxConcurrent ?? ''}
+            disabled={!settings || settingsSaving}
+            onBlur={(event) => {
+              const value = Number(event.currentTarget.value)
+              if (
+                !Number.isInteger(value) ||
+                value < MIN_IMAGE_CONCURRENCY ||
+                value > MAX_IMAGE_CONCURRENCY
+              ) {
+                event.currentTarget.value = String(settings?.maxConcurrent ?? '')
+              }
+              commitConcurrency(value)
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.currentTarget.blur()
+              }
+            }}
+          />
+          <button
+            className={styles.counterBtn}
+            type="button"
+            disabled={!settings || settingsSaving || settings.maxConcurrent >= MAX_IMAGE_CONCURRENCY}
+            onClick={() => commitConcurrency((settings?.maxConcurrent ?? MIN_IMAGE_CONCURRENCY) + 1)}
+            aria-label="Increase parallel image limit"
+            title="Increase parallel image limit"
+          >
+            <Plus size={15} aria-hidden="true" />
+          </button>
+        </div>
+        {settingsError && <p className={styles.sizeError} role="alert">{settingsError}</p>}
       </div>
 
       {/* Count */}
@@ -178,8 +279,8 @@ export function ParamPanel() {
         </div>
       )}
 
-      {/* Assisted prompt add-ons */}
-      {params.promptMode === 'assisted' && (
+      {/* Adaptive prompt add-ons */}
+      {params.promptMode === 'adaptive' && (
         <div className={`${styles.field} ${styles.fieldFull}`}>
           <span className={styles.label}>Enhancement guides</span>
           <label className={styles.checkRow}>

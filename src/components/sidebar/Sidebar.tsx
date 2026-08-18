@@ -1,11 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { LoaderCircle, Moon, Sun } from 'lucide-react'
-import { apiEnhancePrompt } from '../../api/client.ts'
 import type { ErrorResponse } from '../../shared/contracts.ts'
-import {
-  PromptReviewDialog,
-  type PromptReviewPhase,
-} from '../common/PromptReviewDialog.tsx'
 import { CollapsibleSection } from './CollapsibleSection.tsx'
 import { WorkspaceSelector } from './WorkspaceSelector.tsx'
 import { RequestList } from './RequestList.tsx'
@@ -16,27 +11,12 @@ import { ReferenceImages } from './ReferenceImages.tsx'
 import {
   COMPOSER_RESTORE_EVENT,
   useRequestStore,
-  type GenerateParams,
 } from '../../stores/useRequestStore.ts'
 import { useParamStore, PARAM_OPTIONS, validateCustomSize } from '../../stores/useParamStore.ts'
 import { useRuntimeStore } from '../../stores/useRuntimeStore.ts'
 import { useThemeStore } from '../../stores/useThemeStore.ts'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
 import styles from './Sidebar.module.css'
-
-type PendingGenerateParams = Omit<
-  GenerateParams,
-  'approvedPrompt' | 'enhancedPrompt' | 'promptMode'
->
-
-type PromptReviewState = {
-  originalPrompt: string
-  enhancedPrompt: string
-  enhancerOutput: string | null
-  params: PendingGenerateParams
-  phase: PromptReviewPhase
-  error: string | null
-}
 
 type ComposerRestore = NonNullable<ErrorResponse['restore']>
 
@@ -176,19 +156,15 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
     window.localStorage.getItem(`supporduck-draft:${workspaceId ?? '_scratchpad'}`) ?? ''
   ))
   const [submitting, setSubmitting] = useState(false)
-  const [review, setReview] = useState<PromptReviewState | null>(null)
-  const enhancerController = useRef<AbortController | null>(null)
-
-  useEffect(() => () => enhancerController.current?.abort(), [])
 
   const resolvedSize = size === 'custom' ? `${customWidth}x${customHeight}` : size
   const customSizeError = size === 'custom' ? validateCustomSize(customWidth, customHeight) : null
   const capabilityError = useMemo(() => {
     if (!capabilities) return null
-    if (!capabilities.imageBackend.model) {
+    if (promptMode === 'direct' && !capabilities.imageBackend.directModel) {
       return 'gpt-image-2 is not available from the OAuth proxy.'
     }
-    if (promptMode === 'assisted' && !capabilities.orchestratorModels.includes(orchestratorModel)) {
+    if (promptMode !== 'direct' && !capabilities.orchestratorModels.includes(orchestratorModel)) {
       return `${orchestratorModel} is not available from the OAuth proxy.`
     }
     if (!capabilities.image.formats.includes(format)) return `${format.toUpperCase()} is not supported by this image model.`
@@ -204,7 +180,9 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
 
   const orchestratorModels = capabilities?.orchestratorModels
     ?? PARAM_OPTIONS.orchestratorModel.map((option) => option.value)
-  const imageBackendLabel = capabilities?.imageBackend.label ?? 'gpt-image-2'
+  const imageBackendLabel = promptMode === 'direct'
+    ? capabilities?.imageBackend.directModel ?? 'gpt-image-2'
+    : capabilities?.imageBackend.label ?? 'Managed by OpenAI'
 
   const handlePromptChange = (value: string) => {
     setPrompt(value)
@@ -223,11 +201,13 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
       const params = useParamStore.getState()
       const sizeOption = PARAM_OPTIONS.size.some((option) => option.value === restored.size)
       const customSize = /^(\d+)x(\d+)$/.exec(restored.size)
-      params.setParam('promptMode', restored.promptMode)
+      params.setPromptMode(restored.promptMode)
       params.setParam('orchestratorModel', restored.orchestratorModel)
       params.setParam('quality', restored.quality)
       params.setParam('format', restored.format)
-      params.setParam('moderation', restored.moderation)
+      if (restored.moderation === 'low' || restored.moderation === 'auto') {
+        params.setParam('moderation', restored.moderation)
+      }
       params.setParam('background', restored.background)
       params.setParam('n', restored.n)
       params.setParam('encodingQuality', restored.encodingQuality ?? 90)
@@ -241,7 +221,6 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
         params.setParam('customHeight', Number(customSize[2]))
       }
       setPrompt(restored.prompt)
-      setReview(null)
     }
 
     window.addEventListener(COMPOSER_RESTORE_EVENT, handleRestore)
@@ -249,128 +228,50 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
   }, [workspaceId])
 
   const handleSubmit = useCallback(async () => {
-    if (!prompt.trim() || validationError || submitting || review) return
+    if (!prompt.trim() || validationError || submitting) return
     const params = useParamStore.getState()
     const needsCompression = params.format === 'webp' || params.format === 'jpeg'
-    const pendingParams: PendingGenerateParams = {
-      quality: params.quality,
-      size: resolvedSize,
-      format: params.format,
-      moderation: params.moderation,
-      background: params.background,
-      ...(needsCompression ? { encodingQuality: params.encodingQuality } : {}),
-      ...(params.references.length > 0 ? { references: params.references } : {}),
-      n: params.n,
-      orchestratorModel: params.orchestratorModel,
-      useQualityGuide: params.useQualityGuide,
-      useStyleGuide: params.useStyleGuide,
-    }
-
-    if (params.promptMode === 'assisted') {
-      const controller = new AbortController()
-      enhancerController.current = controller
-      setSubmitting(true)
-      setReview({
-        originalPrompt: prompt,
-        enhancedPrompt: '',
-        enhancerOutput: null,
-        params: pendingParams,
-        phase: 'loading',
-        error: null,
-      })
-      try {
-        const response = await apiEnhancePrompt({
-          prompt,
-          orchestratorModel: params.orchestratorModel,
-          useQualityGuide: params.useQualityGuide,
-          useStyleGuide: params.useStyleGuide,
-        }, controller.signal)
-        setReview((current) => current && current.originalPrompt === prompt
-          ? {
-              ...current,
-              enhancedPrompt: response.enhancedPrompt,
-              enhancerOutput: response.enhancedPrompt,
-              phase: 'ready',
-            }
-          : current)
-      } catch (error) {
-        if (!(error instanceof DOMException && error.name === 'AbortError')) {
-          const message = error instanceof Error ? error.message : 'Prompt enhancement failed'
-          setReview((current) => current && current.originalPrompt === prompt
-            ? { ...current, phase: 'error', error: message }
-            : current)
-        }
-      } finally {
-        if (enhancerController.current === controller) enhancerController.current = null
-        setSubmitting(false)
-      }
-      return
-    }
-
     setSubmitting(true)
     try {
       await addRequest(prompt, workspaceId, {
-        ...pendingParams,
-        promptMode: 'faithful',
+        quality: params.quality,
+        size: resolvedSize,
+        format: params.format,
+        moderation: params.promptMode === 'direct' ? 'provider_default' : params.moderation,
+        background: params.background,
+        ...(needsCompression ? { encodingQuality: params.encodingQuality } : {}),
+        ...(params.references.length > 0 ? { references: params.references } : {}),
+        n: params.n,
+        orchestratorModel: params.orchestratorModel,
+        useQualityGuide: params.useQualityGuide,
+        useStyleGuide: params.useStyleGuide,
+        promptMode: params.promptMode,
         approvedPrompt: prompt,
         enhancedPrompt: null,
       })
     } finally {
       setSubmitting(false)
     }
-  }, [addRequest, prompt, resolvedSize, review, submitting, validationError, workspaceId])
-
-  const closeReview = useCallback(() => {
-    enhancerController.current?.abort()
-    enhancerController.current = null
-    setReview(null)
-    setSubmitting(false)
-  }, [])
-
-  const approveReview = useCallback(async () => {
-    if (!review || review.phase !== 'ready' || !review.enhancedPrompt.trim()) return
-    setReview({ ...review, phase: 'submitting' })
-    const id = await addRequest(review.originalPrompt, workspaceId, {
-      ...review.params,
-      promptMode: 'assisted',
-      enhancedPrompt: review.enhancerOutput,
-      approvedPrompt: review.enhancedPrompt,
-    })
-    if (id) setReview(null)
-    else setReview({ ...review, phase: 'ready' })
-  }, [addRequest, review, workspaceId])
-
-  const generateFaithfully = useCallback(async () => {
-    if (!review || review.phase !== 'error') return
-    setReview({ ...review, phase: 'submitting' })
-    const id = await addRequest(review.originalPrompt, workspaceId, {
-      ...review.params,
-      promptMode: 'faithful',
-      enhancedPrompt: null,
-      approvedPrompt: review.originalPrompt,
-      useQualityGuide: false,
-      useStyleGuide: false,
-    })
-    if (id) setReview(null)
-    else setReview({ ...review, phase: 'error' })
-  }, [addRequest, review, workspaceId])
+  }, [addRequest, prompt, resolvedSize, submitting, validationError, workspaceId])
 
   return (
-    <>
-      <div className={styles.promptPanel}>
+    <div className={styles.promptPanel}>
         <div className={styles.modelSelects}>
           <label className={styles.compactField}>
             <span>Image</span>
             <span className={styles.managedBackend}>{imageBackendLabel}</span>
           </label>
           <label className={styles.compactField}>
-            <span>Enhancer</span>
+            <span>Orchestrator</span>
             <select
               className={styles.modelSelect}
               value={orchestratorModel}
               onChange={(event) => useParamStore.getState().setParam('orchestratorModel', event.target.value)}
-              aria-label="Enhancer model"
-              title="Used for Assisted prompt enhancement"
+              aria-label="Orchestrator model"
+              title={promptMode === 'direct'
+                ? 'Direct mode does not use an orchestrator'
+                : 'Model that invokes the image generation tool'}
+              disabled={promptMode === 'direct'}
             >
               {!orchestratorModels.includes(orchestratorModel) && (
                 <option value={orchestratorModel}>{orchestratorModel} (unavailable)</option>
@@ -403,25 +304,8 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
           disabled={!prompt.trim() || Boolean(validationError) || submitting}
         >
           {submitting && <LoaderCircle className={styles.generateSpinner} size={16} aria-hidden="true" />}
-          {submitting
-            ? review?.phase === 'loading' ? 'Enhancing...' : 'Queuing...'
-            : promptMode === 'assisted' ? 'Review & Generate' : 'Generate'}
+          {submitting ? 'Queuing...' : 'Generate'}
         </button>
-      </div>
-      {review && (
-        <PromptReviewDialog
-          originalPrompt={review.originalPrompt}
-          enhancedPrompt={review.enhancedPrompt}
-          phase={review.phase}
-          error={review.error}
-          onEnhancedPromptChange={(value) => setReview((current) => (
-            current ? { ...current, enhancedPrompt: value } : current
-          ))}
-          onApprove={() => { void approveReview() }}
-          onGenerateFaithfully={() => { void generateFaithfully() }}
-          onClose={closeReview}
-        />
-      )}
-    </>
+    </div>
   )
 }

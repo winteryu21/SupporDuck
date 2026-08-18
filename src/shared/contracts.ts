@@ -16,14 +16,20 @@ export type JobStatus = z.infer<typeof jobStatusSchema>
 export const IMAGE_FORMATS = ['png', 'jpeg', 'webp'] as const
 export type ImageFormat = (typeof IMAGE_FORMATS)[number]
 
-export const PROMPT_MODES = ['faithful', 'assisted'] as const
+export const PROMPT_MODES = ['direct', 'preserve', 'adaptive'] as const
 export type PromptMode = (typeof PROMPT_MODES)[number]
+
+export const MODERATION_LEVELS = ['provider_default', 'low', 'auto'] as const
+export type ModerationLevel = (typeof MODERATION_LEVELS)[number]
 
 export const DEFAULT_ORCHESTRATOR_MODEL = 'gpt-5.6-terra'
 export const DEFAULT_TEXT_MODEL = DEFAULT_ORCHESTRATOR_MODEL
-export const PIPELINE_VERSION = 'oauth-images-v2'
+export const PIPELINE_VERSION = 'oauth-prompt-modes-v1'
 export const MAX_AUTO_RETRIES = 4
 export const MAX_IMAGES_PER_JOB = 8
+export const MIN_IMAGE_CONCURRENCY = 1
+export const MAX_IMAGE_CONCURRENCY = 48
+export const DEFAULT_IMAGE_CONCURRENCY = 48
 
 export type SizeValidation = {
   width: number
@@ -75,12 +81,12 @@ export const generateRequestSchema = z.object({
   prompt: preservedPromptSchema,
   approvedPrompt: preservedPromptSchema,
   enhancedPrompt: preservedPromptSchema.nullable().optional().default(null),
-  promptMode: z.enum(PROMPT_MODES).default('faithful'),
+  promptMode: z.enum(PROMPT_MODES).default('preserve'),
   orchestratorModel: z.string().trim().min(1).max(128).default(DEFAULT_ORCHESTRATOR_MODEL),
   quality: z.enum(['auto', 'low', 'medium', 'high']).default('auto'),
   size: sizeSchema.default('auto'),
   format: z.enum(IMAGE_FORMATS).default('png'),
-  moderation: z.literal('provider_default').default('provider_default'),
+  moderation: z.enum(MODERATION_LEVELS).optional(),
   references: z.array(z.string().min(1).max(30_000_000)).max(5).default([]),
   background: z.enum(['auto', 'opaque']).default('auto'),
   encodingQuality: z.number().int().min(1).max(100).optional(),
@@ -90,19 +96,45 @@ export const generateRequestSchema = z.object({
   useQualityGuide: z.boolean().default(false),
   useStyleGuide: z.boolean().default(false),
   pipelineVersion: z.literal(PIPELINE_VERSION).default(PIPELINE_VERSION),
-}).superRefine((request, ctx) => {
-  if (request.promptMode === 'faithful' && request.approvedPrompt !== request.prompt) {
+}).transform((request) => ({
+  ...request,
+  moderation: request.moderation ?? (
+    request.promptMode === 'direct' ? 'provider_default' as const : 'low' as const
+  ),
+})).superRefine((request, ctx) => {
+  if (request.approvedPrompt !== request.prompt) {
     ctx.addIssue({
       code: 'custom',
       path: ['approvedPrompt'],
-      message: 'Faithful mode requires the original prompt unchanged',
+      message: 'Generation modes require the original prompt unchanged before orchestration',
     })
   }
-  if (request.promptMode === 'assisted' && !request.enhancedPrompt) {
+  if (request.enhancedPrompt !== null) {
     ctx.addIssue({
       code: 'custom',
       path: ['enhancedPrompt'],
-      message: 'Assisted mode requires a reviewed enhanced prompt',
+      message: 'Pre-generation prompt enhancement is no longer supported',
+    })
+  }
+  if (request.promptMode === 'direct' && request.moderation !== 'provider_default') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['moderation'],
+      message: 'Direct mode uses provider-controlled moderation',
+    })
+  }
+  if (request.promptMode !== 'direct' && request.moderation === 'provider_default') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['moderation'],
+      message: 'Preserve and Adaptive modes require low or auto moderation',
+    })
+  }
+  if (request.promptMode !== 'adaptive' && (request.useQualityGuide || request.useStyleGuide)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['useQualityGuide'],
+      message: 'Enhancement guides are only supported in Adaptive mode',
     })
   }
   if (request.format === 'png' && request.encodingQuality !== undefined) {
@@ -119,21 +151,6 @@ export type NormalizedGenerateRequest = z.output<typeof generateRequestSchema>
 
 export type PublicGenerateRequest = Omit<NormalizedGenerateRequest, 'references'> & {
   referenceCount: number
-}
-
-export const enhancePromptRequestSchema = z.object({
-  prompt: preservedPromptSchema,
-  orchestratorModel: z.string().trim().min(1).max(128).default(DEFAULT_ORCHESTRATOR_MODEL),
-  useQualityGuide: z.boolean().default(false),
-  useStyleGuide: z.boolean().default(false),
-})
-
-export type EnhancePromptRequest = z.input<typeof enhancePromptRequestSchema>
-export type NormalizedEnhancePromptRequest = z.output<typeof enhancePromptRequestSchema>
-
-export type EnhancePromptResponse = {
-  enhancedPrompt: string
-  orchestratorModel: string
 }
 
 export type GeneratedImage = {
@@ -209,16 +226,25 @@ export type CapabilitiesResponse = {
   imageBackend: {
     type: 'managed'
     label: string
-    model: string | null
-    transport: 'oauth_images'
+    directModel: string | null
+    transports: {
+      direct: 'oauth_images'
+      orchestrated: 'oauth_responses'
+    }
   }
   image: {
     formats: ImageFormat[]
     qualities: Array<'auto' | 'low' | 'medium' | 'high'>
     backgrounds: Array<'auto' | 'opaque'>
     moderation: {
-      configurable: false
-      control: 'provider'
+      direct: {
+        configurable: false
+        control: 'provider'
+      }
+      orchestrated: {
+        configurable: true
+        values: Array<'low' | 'auto'>
+      }
     }
     maxImages: number
     size: {
@@ -230,6 +256,12 @@ export type CapabilitiesResponse = {
     }
   }
 }
+
+export const serverSettingsSchema = z.object({
+  maxConcurrent: z.number().int().min(MIN_IMAGE_CONCURRENCY).max(MAX_IMAGE_CONCURRENCY),
+})
+
+export type ServerSettings = z.infer<typeof serverSettingsSchema>
 
 export type HealthResponse = {
   ok: boolean

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { migratePersistedParams, validateCustomSize } from './useParamStore.ts'
+import { migratePersistedParams, useParamStore, validateCustomSize } from './useParamStore.ts'
 
 describe('validateCustomSize', () => {
   it('accepts valid custom dimensions', () => {
@@ -19,34 +19,54 @@ describe('validateCustomSize', () => {
 })
 
 describe('parameter persistence migration', () => {
-  it('maps Direct and Auto while retiring unsupported moderation choices', () => {
+  it('maps the legacy Direct and Auto modes to Preserve and Adaptive', () => {
     expect(migratePersistedParams({
       mode: 'direct',
       model: 'gpt-5.4-mini',
       moderation: 'auto',
       outputCompression: 82,
     })).toMatchObject({
-      promptMode: 'faithful',
+      promptMode: 'preserve',
       orchestratorModel: 'gpt-5.4-mini',
-      moderation: 'provider_default',
+      moderation: 'auto',
       encodingQuality: 82,
     })
     expect(migratePersistedParams({ mode: 'auto', moderation: 'low' })).toMatchObject({
-      promptMode: 'assisted',
-      moderation: 'provider_default',
+      promptMode: 'adaptive',
+      moderation: 'low',
     })
   })
 
-  it('uses Faithful, Terra, and provider-controlled moderation for a new state', () => {
+  it('uses Preserve, Terra, and low moderation for a new state', () => {
     expect(migratePersistedParams({})).toMatchObject({
-      promptMode: 'faithful',
+      promptMode: 'preserve',
       orchestratorModel: 'gpt-5.6-terra',
-      moderation: 'provider_default',
+      moderation: 'low',
+    })
+  })
+
+  it('maps the retired Faithful and Assisted modes without losing intent', () => {
+    expect(migratePersistedParams({ promptMode: 'faithful', moderation: 'low' })).toMatchObject({
+      promptMode: 'direct',
+      moderation: 'low',
+    })
+    expect(migratePersistedParams({ promptMode: 'assisted' })).toMatchObject({
+      promptMode: 'adaptive',
+      moderation: 'low',
     })
   })
 
   it('clamps legacy encoding quality to the local encoder range', () => {
     expect(migratePersistedParams({ outputCompression: 0 }).encodingQuality).toBe(1)
     expect(migratePersistedParams({ outputCompression: 101 }).encodingQuality).toBe(100)
+  })
+
+  it('keeps the Responses moderation choice across Direct mode', () => {
+    useParamStore.setState({ promptMode: 'preserve', moderation: 'auto' })
+    useParamStore.getState().setPromptMode('direct')
+    useParamStore.getState().setPromptMode('preserve')
+
+    expect(useParamStore.getState().moderation).toBe('auto')
+    useParamStore.getState().resetAll()
   })
 })

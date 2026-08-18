@@ -18,48 +18,48 @@ const image = {
 }
 
 const imageMetadata = {
-  schemaVersion: 3,
+  schemaVersion: 4,
   filename: image.filename,
   userPrompt: 'Original prompt from sidecar',
   prompt: 'Approved prompt sent verbatim',
   revisedPrompt: image.revisedPrompt,
-  mode: 'assisted',
+  mode: 'adaptive',
   quality: 'high',
   size: '1024x1232',
   format: 'webp',
   background: 'auto',
   outputCompression: 82,
-  moderation: 'provider_default',
+  moderation: 'low',
   model: 'gpt-5.6-terra',
   imageModel: null,
   createdAt: Date.now(),
   warningCodes: ['OUTPUT_SIZE_MISMATCH'],
   promptProvenance: {
     original: 'Original prompt from sidecar',
-    enhanced: 'Enhanced prompt preview',
-    approved: 'Approved prompt sent verbatim',
-    sent: 'Approved prompt sent verbatim',
+    enhanced: null,
+    approved: 'Original prompt from sidecar',
+    sent: 'Original prompt from sidecar',
     revised: image.revisedPrompt,
-    mode: 'assisted',
+    mode: 'adaptive',
   },
   developerInstruction: {
-    text: 'Enhance the prompt for image generation.',
-    version: 'prompt-enhancer-v1',
-    stage: 'enhancement',
+    text: 'Invoke image generation adaptively.',
+    version: 'adaptive-orchestrator-v1',
+    stage: 'orchestration',
   },
   request: {
     orchestratorModel: 'gpt-5.6-terra',
-    imageModel: 'gpt-image-2',
+    imageModel: 'managed',
     quality: 'high',
     size: '1024x1232',
     format: 'webp',
     encodingQuality: 82,
     background: 'auto',
-    moderation: 'provider_default',
+    moderation: 'low',
     referenceCount: 0,
   },
   providerOutput: {
-    transport: 'oauth_images_generation',
+    transport: 'oauth_responses_image_generation',
     responseId: 'resp_e2e_provenance',
     imageModel: null,
     width: 1024,
@@ -85,12 +85,12 @@ const runningJob = {
   request: {
     prompt: 'A precise studio photograph',
     approvedPrompt: 'A precise studio photograph',
-    enhancedPrompt: 'A precise studio photograph',
-    promptMode: 'assisted',
+    enhancedPrompt: null,
+    promptMode: 'adaptive',
     quality: 'high',
     size: '1024x1232',
     format: 'png',
-    moderation: 'provider_default',
+    moderation: 'low',
     orchestratorModel: 'gpt-5.6-terra',
     background: 'auto',
     n: 3,
@@ -98,7 +98,7 @@ const runningJob = {
     useQualityGuide: false,
     useStyleGuide: false,
     referenceCount: 0,
-    pipelineVersion: 'oauth-images-v2',
+    pipelineVersion: 'oauth-prompt-modes-v1',
   },
   status: 'running',
   outcome: null,
@@ -169,8 +169,8 @@ const runningJob = {
 }
 
 type MockRuntimeOptions = {
-  enhance?: { status: number; body: Record<string, unknown> }
   onGenerate?: (body: Record<string, unknown>) => void
+  onSettings?: (body: Record<string, unknown>) => void
 }
 
 async function mockRuntime(page: Page, options: MockRuntimeOptions = {}): Promise<void> {
@@ -180,7 +180,7 @@ async function mockRuntime(page: Page, options: MockRuntimeOptions = {}): Promis
       ok: true,
       server: 'ready',
       database: 'ready',
-      queue: { active: 1, maxConcurrent: 3 },
+      queue: { active: 1, maxConcurrent: 48 },
       oauth: { ready: true, ownership: 'external', version: '2.0.0', error: null },
     }),
   }))
@@ -191,15 +191,18 @@ async function mockRuntime(page: Page, options: MockRuntimeOptions = {}): Promis
       defaults: { orchestratorModel: 'gpt-5.6-terra' },
       imageBackend: {
         type: 'managed',
-        label: 'gpt-image-2',
-        model: 'gpt-image-2',
-        transport: 'oauth_images',
+        label: 'Managed by OpenAI',
+        directModel: 'gpt-image-2',
+        transports: { direct: 'oauth_images', orchestrated: 'oauth_responses' },
       },
       image: {
         formats: ['png', 'jpeg', 'webp'],
         qualities: ['auto', 'low', 'medium', 'high'],
         backgrounds: ['auto', 'opaque'],
-        moderation: { configurable: false, control: 'provider' },
+        moderation: {
+          direct: { configurable: false, control: 'provider' },
+          orchestrated: { configurable: true, values: ['low', 'auto'] },
+        },
         maxImages: 8,
         size: { maxEdge: 3840, minPixels: 655360, maxPixels: 8294400, maxAspectRatio: 3, multiple: 16 },
       },
@@ -209,14 +212,18 @@ async function mockRuntime(page: Page, options: MockRuntimeOptions = {}): Promis
     contentType: 'application/json',
     body: JSON.stringify({ jobs: [runningJob], byId: { [runningJob.id]: runningJob } }),
   }))
-  await page.route('**/api/prompts/enhance', (route) => route.fulfill({
-    status: options.enhance?.status ?? 200,
-    contentType: 'application/json',
-    body: JSON.stringify(options.enhance?.body ?? {
-      enhancedPrompt: 'Enhanced studio prompt',
-      orchestratorModel: 'gpt-5.6-terra',
-    }),
-  }))
+  let maxConcurrent = 48
+  await page.route('**/api/settings', async (route) => {
+    if (route.request().method() === 'PATCH') {
+      const body = route.request().postDataJSON() as Record<string, unknown>
+      options.onSettings?.(body)
+      if (typeof body.maxConcurrent === 'number') maxConcurrent = body.maxConcurrent
+    }
+    await route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({ maxConcurrent }),
+    })
+  })
   await page.route('**/api/generate', async (route) => {
     options.onGenerate?.(route.request().postDataJSON() as Record<string, unknown>)
     await route.fulfill({
@@ -274,7 +281,6 @@ test('shows server-owned item progress without viewport overflow', async ({ page
   await page.getByRole('button', { name: 'Image 1, completed' }).click()
   await page.getByRole('button', { name: 'Image information' }).click()
   await expect(page.getByText('Original', { exact: true })).toBeVisible()
-  await expect(page.getByText('Enhanced', { exact: true })).toBeVisible()
   await expect(page.getByText('Approved', { exact: true })).toBeVisible()
   await expect(page.getByText('Sent to OpenAI', { exact: true })).toBeVisible()
   await expect(page.getByText('Revised by OpenAI', { exact: true })).toBeVisible()
@@ -294,7 +300,7 @@ test('persists the functional theme toggle', async ({ page }, testInfo) => {
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
 })
 
-test('queues an exact Faithful prompt', async ({ page }, testInfo) => {
+test('queues an exact Preserve prompt', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop-1280x720', 'One viewport covers the payload contract')
   let submitted: Record<string, unknown> | null = null
   await mockRuntime(page, { onGenerate: (body) => { submitted = body } })
@@ -309,83 +315,73 @@ test('queues an exact Faithful prompt', async ({ page }, testInfo) => {
     prompt: original,
     approvedPrompt: original,
     enhancedPrompt: null,
-    promptMode: 'faithful',
-    moderation: 'provider_default',
+    promptMode: 'preserve',
+    moderation: 'low',
   })
 })
 
-test('reviews, edits, and approves an Assisted prompt', async ({ page }, testInfo) => {
+test('queues Adaptive generation without a separate enhancement request', async ({ page }, testInfo) => {
   let submitted: Record<string, unknown> | null = null
   await mockRuntime(page, { onGenerate: (body) => { submitted = body } })
   await page.goto('/')
 
   await page.getByRole('button', { name: /Parameters/ }).click()
-  await page.getByRole('button', { name: 'Assisted', exact: true }).click()
-  await page.getByLabel('Enhancer model').selectOption('gpt-5.6-sol')
+  await page.getByRole('button', { name: 'Adaptive', exact: true }).click()
+  await page.getByLabel('Orchestrator model').selectOption('gpt-5.6-sol')
+  await page.getByText('Quality Guide', { exact: true }).click()
   const original = 'An editorial product photograph'
   await page.getByPlaceholder('Describe the image you want to generate...').fill(original)
-  await page.getByRole('button', { name: 'Review & Generate' }).click()
-
-  await expect(page.getByRole('dialog', { name: 'Review enhanced prompt' })).toBeVisible()
-  await expect(page.getByLabel('Original')).toHaveValue(original)
-  await expect(page.getByRole('textbox', { name: 'Enhanced', exact: true })).toHaveValue('Enhanced studio prompt')
-  await page.screenshot({ path: testInfo.outputPath('assisted-review.png'), fullPage: true })
-  await page.getByRole('textbox', { name: 'Enhanced', exact: true }).fill('User-approved studio prompt')
-  await page.getByRole('button', { name: 'Approve & Generate' }).click()
+  await page.getByRole('button', { name: 'Generate', exact: true }).click()
 
   await expect.poll(() => submitted).not.toBeNull()
   expect(submitted).toMatchObject({
     prompt: original,
-    enhancedPrompt: 'Enhanced studio prompt',
-    approvedPrompt: 'User-approved studio prompt',
-    promptMode: 'assisted',
+    enhancedPrompt: null,
+    approvedPrompt: original,
+    promptMode: 'adaptive',
     orchestratorModel: 'gpt-5.6-sol',
+    moderation: 'low',
+    useQualityGuide: true,
   })
-  await expect(page.getByRole('dialog', { name: 'Review enhanced prompt' })).toHaveCount(0)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('adaptive-mode.png'), fullPage: true })
 })
 
-test('requires an explicit Faithful fallback after enhancement failure', async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name !== 'desktop-1280x720', 'One viewport covers fallback behavior')
+test('queues Direct with provider-controlled moderation and no orchestrator', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop-1280x720', 'One viewport covers the Direct contract')
   let submitted: Record<string, unknown> | null = null
-  await mockRuntime(page, {
-    enhance: {
-      status: 422,
-      body: { error: 'Image generation blocked by safety controls.', code: 'SAFETY_REFUSAL' },
-    },
-    onGenerate: (body) => { submitted = body },
-  })
+  await mockRuntime(page, { onGenerate: (body) => { submitted = body } })
   await page.goto('/')
 
   await page.getByRole('button', { name: /Parameters/ }).click()
-  await page.getByRole('button', { name: 'Assisted', exact: true }).click()
-  await page.getByPlaceholder('Describe the image you want to generate...').fill('Original fallback prompt')
-  await page.getByRole('button', { name: 'Review & Generate' }).click()
+  await page.getByRole('button', { name: 'Direct', exact: true }).click()
+  await expect(page.getByLabel('Orchestrator model')).toBeDisabled()
+  await expect(page.getByText('Provider controlled', { exact: true })).toBeVisible()
+  await page.getByPlaceholder('Describe the image you want to generate...').fill('Direct image prompt')
+  await page.getByRole('button', { name: 'Generate', exact: true }).click()
 
-  await expect(page.getByText('Enhancement stopped')).toBeVisible()
-  expect(submitted).toBeNull()
-  await page.getByRole('button', { name: 'Generate faithfully' }).click()
   await expect.poll(() => submitted).not.toBeNull()
   expect(submitted).toMatchObject({
-    promptMode: 'faithful',
-    prompt: 'Original fallback prompt',
-    approvedPrompt: 'Original fallback prompt',
+    promptMode: 'direct',
+    prompt: 'Direct image prompt',
+    approvedPrompt: 'Direct image prompt',
     enhancedPrompt: null,
+    moderation: 'provider_default',
   })
 })
 
-test('cancels Assisted review without creating a job', async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name !== 'desktop-1280x720', 'One viewport covers cancellation')
-  let generateCalls = 0
-  await mockRuntime(page, { onGenerate: () => { generateCalls++ } })
+test('updates the server-owned parallel image limit', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop-1280x720', 'One viewport covers runtime settings')
+  let updated: Record<string, unknown> | null = null
+  await mockRuntime(page, { onSettings: (body) => { updated = body } })
   await page.goto('/')
 
   await page.getByRole('button', { name: /Parameters/ }).click()
-  await page.getByRole('button', { name: 'Assisted', exact: true }).click()
-  await page.getByPlaceholder('Describe the image you want to generate...').fill('Cancelled prompt')
-  await page.getByRole('button', { name: 'Review & Generate' }).click()
-  await expect(page.getByRole('textbox', { name: 'Enhanced', exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  const input = page.getByLabel('Parallel images')
+  await expect(input).toHaveValue('48')
+  await input.fill('12')
+  await input.blur()
 
-  await expect(page.getByRole('dialog', { name: 'Review enhanced prompt' })).toHaveCount(0)
-  expect(generateCalls).toBe(0)
+  await expect.poll(() => updated).toEqual({ maxConcurrent: 12 })
+  await expect(input).toHaveValue('12')
 })

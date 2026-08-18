@@ -20,23 +20,23 @@ async function makePng(width: number, height: number): Promise<Buffer> {
 
 const saveOptions: SaveImageOpts = {
   originalPrompt: '  Original prompt  ',
-  enhancedPrompt: 'Enhanced prompt',
-  approvedPrompt: 'User-edited approved prompt',
-  sentPrompt: 'User-edited approved prompt',
+  enhancedPrompt: null,
+  approvedPrompt: '  Original prompt  ',
+  sentPrompt: '  Original prompt  ',
   revisedPrompt: 'Provider revised prompt',
-  promptMode: 'assisted',
-  developerPrompt: 'Enhance explicitly',
-  developerPromptVersion: 'prompt-enhancer-v1',
+  promptMode: 'adaptive',
+  developerPrompt: 'Orchestrate adaptively',
+  developerPromptVersion: 'adaptive-orchestrator-v1',
   quality: 'low',
   size: '1024x1232',
   format: 'webp',
   background: 'auto',
   encodingQuality: 81,
-  moderation: 'provider_default',
+  moderation: 'low',
   orchestratorModel: 'gpt-5.6-terra',
-  requestedImageModel: 'gpt-image-2',
+  requestedImageModel: 'managed',
   providerImageModel: null,
-  transport: 'oauth_images_generation',
+  transport: 'oauth_responses_image_generation',
   moderationDetails: { filtered: false },
   referenceCount: 2,
   workspaceId: null,
@@ -109,36 +109,36 @@ describe('prepareImageForStorage', () => {
 })
 
 describe('buildImageMetadata', () => {
-  it('separates prompt, request, provider, and stored provenance in schema v3', async () => {
+  it('separates prompt, request, provider, and stored provenance in schema v4', async () => {
     const providerPng = await makePng(1024, 1536)
     const prepared = await prepareImageForStorage(providerPng, '1024x1232', 'webp', 81)
     const metadata = buildImageMetadata('generated.webp', saveOptions, prepared)
 
     expect(metadata).toMatchObject({
-      schemaVersion: 3,
+      schemaVersion: 4,
       promptProvenance: {
         original: '  Original prompt  ',
-        enhanced: 'Enhanced prompt',
-        approved: 'User-edited approved prompt',
-        sent: 'User-edited approved prompt',
+        enhanced: null,
+        approved: '  Original prompt  ',
+        sent: '  Original prompt  ',
         revised: 'Provider revised prompt',
-        mode: 'assisted',
+        mode: 'adaptive',
       },
       developerInstruction: {
-        text: 'Enhance explicitly',
-        version: 'prompt-enhancer-v1',
-        stage: 'enhancement',
+        text: 'Orchestrate adaptively',
+        version: 'adaptive-orchestrator-v1',
+        stage: 'orchestration',
       },
       request: {
         orchestratorModel: 'gpt-5.6-terra',
-        imageModel: 'gpt-image-2',
-        moderation: 'provider_default',
+        imageModel: 'managed',
+        moderation: 'low',
         size: '1024x1232',
         format: 'webp',
         referenceCount: 2,
       },
       providerOutput: {
-        transport: 'oauth_images_generation',
+        transport: 'oauth_responses_image_generation',
         responseId: 'resp_test',
         imageModel: null,
         width: 1024,

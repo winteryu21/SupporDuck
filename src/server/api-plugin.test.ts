@@ -7,7 +7,6 @@ import {
   type GeneratedImage,
 } from '../shared/contracts.ts'
 import { buildCapabilities, handleApiRoute } from './api-plugin.ts'
-import { ProviderError } from './image-gen.ts'
 import { JobRepository } from './job-repository.ts'
 import { JobRunner } from './job-runner.ts'
 
@@ -16,15 +15,21 @@ const capabilities: CapabilitiesResponse = {
   defaults: { orchestratorModel: 'gpt-5.6-terra' },
   imageBackend: {
     type: 'managed',
-    label: 'gpt-image-2',
-    model: 'gpt-image-2',
-    transport: 'oauth_images',
+    label: 'Managed by OpenAI',
+    directModel: 'gpt-image-2',
+    transports: {
+      direct: 'oauth_images',
+      orchestrated: 'oauth_responses',
+    },
   },
   image: {
     formats: ['png', 'jpeg', 'webp'],
     qualities: ['auto', 'low', 'medium', 'high'],
     backgrounds: ['auto', 'opaque'],
-    moderation: { configurable: false, control: 'provider' },
+    moderation: {
+      direct: { configurable: false, control: 'provider' },
+      orchestrated: { configurable: true, values: ['low', 'auto'] },
+    },
     maxImages: 8,
     size: {
       maxEdge: 3840,
@@ -61,17 +66,12 @@ afterEach(async () => {
   runner = null
 })
 
-async function startApi(options: {
-  enhancePrompt?: (prompt: string) => Promise<string>
-} = {}): Promise<string> {
+async function startApi(): Promise<string> {
   repository = new JobRepository(':memory:')
   runner = new JobRunner(repository, async () => unusedImage)
   server = createServer((request, response) => {
     void handleApiRoute(request, response, repository!, runner!, {
       capabilities: async () => capabilities,
-      enhancePrompt: options.enhancePrompt
-        ? async (input) => options.enhancePrompt!(input.prompt)
-        : async (input) => `Enhanced: ${input.prompt}`,
     }).then((handled) => {
       if (!handled) {
         response.statusCode = 404
@@ -111,8 +111,11 @@ describe('durable job API', () => {
       defaults: { orchestratorModel: 'gpt-5.6-terra' },
       imageBackend: {
         type: 'managed',
-        model: 'gpt-image-2',
-        transport: 'oauth_images',
+        directModel: 'gpt-image-2',
+        transports: {
+          direct: 'oauth_images',
+          orchestrated: 'oauth_responses',
+        },
       },
     })
   })
@@ -125,7 +128,8 @@ describe('durable job API', () => {
       body: JSON.stringify({
         prompt: 'A measured studio product photograph',
         approvedPrompt: 'A measured studio product photograph',
-        promptMode: 'faithful',
+        promptMode: 'preserve',
+        moderation: 'low',
         orchestratorModel: 'gpt-5.6-terra',
         size: '1024x1232',
         format: 'png',
@@ -161,71 +165,16 @@ describe('durable job API', () => {
     expect(deleteResponse.status).toBe(200)
   })
 
-  it('enhances the exact original text without creating a job', async () => {
-    let received = ''
-    const baseUrl = await startApi({
-      enhancePrompt: async (prompt) => {
-        received = prompt
-        return 'Editable enhanced prompt'
-      },
-    })
-    const original = '  Preserve whitespace\nand line breaks.  '
-    const response = await fetch(`${baseUrl}/api/prompts/enhance`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        prompt: original,
-        orchestratorModel: 'gpt-5.6-terra',
-        useQualityGuide: true,
-      }),
-    })
-
-    expect(response.status).toBe(200)
-    await expect(response.json()).resolves.toEqual({
-      enhancedPrompt: 'Editable enhanced prompt',
-      orchestratorModel: 'gpt-5.6-terra',
-    })
-    expect(received).toBe(original)
-    expect(repository?.listJobs(null)).toHaveLength(0)
-  })
-
-  it('returns explicit enhancer refusals and rejects unavailable models', async () => {
-    const baseUrl = await startApi({
-      enhancePrompt: async () => {
-        throw new ProviderError('Refused', 422, 'safety_refusal', null)
-      },
-    })
-    const refused = await fetch(`${baseUrl}/api/prompts/enhance`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: 'Original', orchestratorModel: 'gpt-5.6-terra' }),
-    })
-    expect(refused.status).toBe(422)
-    await expect(refused.json()).resolves.toMatchObject({
-      code: 'SAFETY_REFUSAL',
-      retryable: false,
-    })
-
-    const unsupported = await fetch(`${baseUrl}/api/prompts/enhance`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: 'Original', orchestratorModel: 'gpt-5.6-sol' }),
-    })
-    expect(unsupported.status).toBe(400)
-    await expect(unsupported.json()).resolves.toMatchObject({
-      code: 'UNSUPPORTED_ORCHESTRATOR_MODEL',
-    })
-  })
-
   it('restores a legacy request instead of retrying it through the new pipeline', async () => {
     const baseUrl = await startApi()
     repository!.importLegacyJob({
       id: 'job_legacy_review',
       request: generateRequestSchema.parse({
         prompt: 'Legacy original',
-        approvedPrompt: 'Legacy enhanced',
-        enhancedPrompt: 'Legacy enhanced',
-        promptMode: 'assisted',
+        approvedPrompt: 'Legacy original',
+        enhancedPrompt: null,
+        promptMode: 'adaptive',
+        moderation: 'low',
         orchestratorModel: 'gpt-5.6-terra',
         size: '1024x1232',
         n: 1,
@@ -247,7 +196,7 @@ describe('durable job API', () => {
       code: 'PROMPT_REVIEW_REQUIRED',
       restore: {
         prompt: 'Legacy original',
-        promptMode: 'assisted',
+        promptMode: 'adaptive',
         size: '1024x1232',
       },
     })
@@ -262,7 +211,8 @@ describe('durable job API', () => {
       body: JSON.stringify({
         prompt: 'test',
         approvedPrompt: 'test',
-        promptMode: 'faithful',
+        promptMode: 'preserve',
+        moderation: 'low',
         size: '1025x1232',
       }),
     })
@@ -275,7 +225,7 @@ describe('durable job API', () => {
     expect(repository?.listJobs(null)).toHaveLength(0)
   })
 
-  it('preserves Faithful prompt bytes without requiring an enhancer model', async () => {
+  it('preserves Direct prompt bytes without requiring an orchestrator model', async () => {
     const baseUrl = await startApi()
     const original = '  Exact prompt\nwith trailing space. '
     const created = await fetch(`${baseUrl}/api/generate`, {
@@ -284,7 +234,8 @@ describe('durable job API', () => {
       body: JSON.stringify({
         prompt: original,
         approvedPrompt: original,
-        promptMode: 'faithful',
+        promptMode: 'direct',
+        moderation: 'provider_default',
         orchestratorModel: 'gpt-5.6-terra',
       }),
     })
@@ -294,32 +245,57 @@ describe('durable job API', () => {
       request: { prompt: original, approvedPrompt: original },
     })
 
-    const unusedEnhancer = await fetch(`${baseUrl}/api/generate`, {
+    const unusedOrchestrator = await fetch(`${baseUrl}/api/generate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         prompt: 'Prompt',
         approvedPrompt: 'Prompt',
-        promptMode: 'faithful',
+        promptMode: 'direct',
+        moderation: 'provider_default',
         orchestratorModel: 'gpt-5.6-sol',
       }),
     })
-    expect(unusedEnhancer.status).toBe(202)
+    expect(unusedOrchestrator.status).toBe(202)
 
-    const unsupportedAssisted = await fetch(`${baseUrl}/api/generate`, {
+    const unsupportedAdaptive = await fetch(`${baseUrl}/api/generate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         prompt: 'Prompt',
-        enhancedPrompt: 'Enhanced prompt',
-        approvedPrompt: 'Enhanced prompt',
-        promptMode: 'assisted',
+        enhancedPrompt: null,
+        approvedPrompt: 'Prompt',
+        promptMode: 'adaptive',
+        moderation: 'low',
         orchestratorModel: 'gpt-5.6-sol',
       }),
     })
-    expect(unsupportedAssisted.status).toBe(400)
-    await expect(unsupportedAssisted.json()).resolves.toMatchObject({
+    expect(unsupportedAdaptive.status).toBe(400)
+    await expect(unsupportedAdaptive.json()).resolves.toMatchObject({
       code: 'UNSUPPORTED_ORCHESTRATOR_MODEL',
     })
+  })
+
+  it('persists and applies the global image concurrency setting', async () => {
+    const baseUrl = await startApi()
+    const initial = await fetch(`${baseUrl}/api/settings`).then((response) => response.json())
+    expect(initial).toEqual({ maxConcurrent: 48 })
+
+    const updated = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ maxConcurrent: 12 }),
+    })
+    expect(updated.status).toBe(200)
+    await expect(updated.json()).resolves.toEqual({ maxConcurrent: 12 })
+    expect(repository?.getSettings()).toEqual({ maxConcurrent: 12 })
+    expect(runner?.getMaxConcurrent()).toBe(12)
+
+    const invalid = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ maxConcurrent: 49 }),
+    })
+    expect(invalid.status).toBe(400)
   })
 })

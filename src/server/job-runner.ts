@@ -1,12 +1,14 @@
 import { classifyError } from './classify.ts'
 import {
+  DEFAULT_IMAGE_CONCURRENCY,
+  MAX_IMAGE_CONCURRENCY,
+  MIN_IMAGE_CONCURRENCY,
   MAX_AUTO_RETRIES,
   type GeneratedImage,
   type GenerationJob,
 } from '../shared/contracts.ts'
 import { JobRepository, type ClaimedJobItem } from './job-repository.ts'
 
-const DEFAULT_CONCURRENCY = 3
 const DEFAULT_RETRY_BASE_MS = 2_000
 
 export type JobItemExecutor = (
@@ -33,7 +35,7 @@ export class JobRunner {
   private readonly repository: JobRepository
   private readonly execute: JobItemExecutor
   private readonly active = new Map<string, ActiveItem>()
-  private readonly maxConcurrent: number
+  private maxConcurrent: number
   private readonly maxRetries: number
   private readonly retryBaseMs: number
   private readonly now: () => number
@@ -51,7 +53,8 @@ export class JobRunner {
   ) {
     this.repository = repository
     this.execute = execute
-    this.maxConcurrent = options.maxConcurrent ?? DEFAULT_CONCURRENCY
+    this.maxConcurrent = options.maxConcurrent ?? DEFAULT_IMAGE_CONCURRENCY
+    this.assertConcurrency(this.maxConcurrent)
     this.maxRetries = options.maxRetries ?? MAX_AUTO_RETRIES
     this.retryBaseMs = options.retryBaseMs ?? DEFAULT_RETRY_BASE_MS
     this.now = options.now ?? Date.now
@@ -109,6 +112,28 @@ export class JobRunner {
 
   getActiveCount(): number {
     return this.active.size
+  }
+
+  getMaxConcurrent(): number {
+    return this.maxConcurrent
+  }
+
+  setMaxConcurrent(value: number): void {
+    this.assertConcurrency(value)
+    this.maxConcurrent = value
+    this.wake()
+  }
+
+  private assertConcurrency(value: number): void {
+    if (
+      !Number.isInteger(value) ||
+      value < MIN_IMAGE_CONCURRENCY ||
+      value > MAX_IMAGE_CONCURRENCY
+    ) {
+      throw new RangeError(
+        `Image concurrency must be between ${MIN_IMAGE_CONCURRENCY} and ${MAX_IMAGE_CONCURRENCY}`,
+      )
+    }
   }
 
   private async drain(): Promise<void> {

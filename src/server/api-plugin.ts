@@ -8,13 +8,12 @@ import {
   DEFAULT_ORCHESTRATOR_MODEL,
   IMAGE_FORMATS,
   MAX_IMAGES_PER_JOB,
-  enhancePromptRequestSchema,
   generateRequestSchema,
+  serverSettingsSchema,
   type CapabilitiesResponse,
   type ErrorResponse,
   type HealthResponse,
   type JobsResponse,
-  type NormalizedEnhancePromptRequest,
 } from '../shared/contracts.ts'
 import {
   getImagePath,
@@ -24,8 +23,6 @@ import {
   migrateExistingThumbnails,
 } from './file-storage.ts'
 import { GenerationService } from './generation-service.ts'
-import { enhanceImagePrompt } from './image-gen.ts'
-import { classifyError } from './classify.ts'
 import { JobRepository, type LegacyJobImport } from './job-repository.ts'
 import { JobRunner } from './job-runner.ts'
 import {
@@ -37,7 +34,6 @@ import {
 import { DEFAULT_IMAGE_MODEL, OAUTH_PROXY_PORT } from './constants.ts'
 
 const MAX_BODY_BYTES = 160 * 1024 * 1024
-const MAX_CONCURRENT = 3
 const legacyImportSchema = z.object({
   jobs: z.array(z.object({
     id: z.string().max(128).regex(/^[A-Za-z0-9_-]+$/),
@@ -207,17 +203,26 @@ export function buildCapabilities(reported: string[]): CapabilitiesResponse {
     },
     imageBackend: {
       type: 'managed',
-      label: imageModel ?? 'GPT Image unavailable',
-      model: imageModel,
-      transport: 'oauth_images',
+      label: 'Managed by OpenAI',
+      directModel: imageModel,
+      transports: {
+        direct: 'oauth_images',
+        orchestrated: 'oauth_responses',
+      },
     },
     image: {
       formats: [...IMAGE_FORMATS],
       qualities: ['auto', 'low', 'medium', 'high'],
       backgrounds: ['auto', 'opaque'],
       moderation: {
-        configurable: false,
-        control: 'provider',
+        direct: {
+          configurable: false,
+          control: 'provider',
+        },
+        orchestrated: {
+          configurable: true,
+          values: ['low', 'auto'],
+        },
       },
       maxImages: MAX_IMAGES_PER_JOB,
       size: {
@@ -248,8 +253,8 @@ function assertSupportedOrchestrator(
   }
 }
 
-function assertImageBackend(capabilities: CapabilitiesResponse): void {
-  if (!capabilities.imageBackend.model) {
+function assertDirectImageBackend(capabilities: CapabilitiesResponse): void {
+  if (!capabilities.imageBackend.directModel) {
     throw new HttpError(
       503,
       'IMAGE_BACKEND_UNAVAILABLE',
@@ -315,10 +320,6 @@ function handleImageRoute(req: IncomingMessage, res: ServerResponse): void {
 /** Route the JSON API without introducing a second HTTP process or framework. */
 export type ApiRouteOptions = {
   capabilities?: () => Promise<CapabilitiesResponse>
-  enhancePrompt?: (
-    request: NormalizedEnhancePromptRequest,
-    signal: AbortSignal,
-  ) => Promise<string>
 }
 
 export async function handleApiRoute(
@@ -330,47 +331,6 @@ export async function handleApiRoute(
 ): Promise<boolean> {
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`)
   const method = req.method ?? 'GET'
-
-  if (method === 'POST' && url.pathname === '/api/prompts/enhance') {
-    const parsed = enhancePromptRequestSchema.safeParse(await readBody(req))
-    if (!parsed.success) {
-      json(res, 400, {
-        error: 'Prompt enhancement parameters are invalid',
-        code: 'VALIDATION_ERROR',
-        details: parsed.error.issues.map((issue) => ({
-          path: issue.path.join('.'),
-          message: issue.message,
-        })),
-      } satisfies ErrorResponse)
-      return true
-    }
-
-    const capabilities = await (options.capabilities ?? readCapabilities)()
-    assertSupportedOrchestrator(parsed.data.orchestratorModel, capabilities)
-    const controller = new AbortController()
-    const abort = () => controller.abort('Client disconnected')
-    req.once('aborted', abort)
-    try {
-      const enhancedPrompt = await (options.enhancePrompt ?? enhanceImagePrompt)(
-        parsed.data,
-        controller.signal,
-      )
-      json(res, 200, {
-        enhancedPrompt,
-        orchestratorModel: parsed.data.orchestratorModel,
-      })
-    } catch (error) {
-      const classified = classifyError(error)
-      json(res, classified.status, {
-        error: classified.message,
-        code: classified.code,
-        retryable: classified.retryable,
-      } satisfies ErrorResponse)
-    } finally {
-      req.off('aborted', abort)
-    }
-    return true
-  }
 
   if (method === 'POST' && url.pathname === '/api/generate') {
     const parsed = generateRequestSchema.safeParse(await readBody(req))
@@ -387,8 +347,9 @@ export async function handleApiRoute(
     }
 
     const capabilities = await (options.capabilities ?? readCapabilities)()
-    assertImageBackend(capabilities)
-    if (parsed.data.promptMode === 'assisted') {
+    if (parsed.data.promptMode === 'direct') {
+      assertDirectImageBackend(capabilities)
+    } else {
       assertSupportedOrchestrator(parsed.data.orchestratorModel, capabilities)
     }
     const job = repository.createJob(parsed.data)
@@ -452,7 +413,7 @@ export async function handleApiRoute(
       const request = repository.getRequest(jobId)
       if (!request) throw new HttpError(404, 'JOB_NOT_FOUND', 'Job not found')
       json(res, 409, {
-        error: 'This request used the previous image pipeline and must be reviewed before generating again.',
+        error: 'This request used the previous image pipeline and must be restored before generating again.',
         code: 'PROMPT_REVIEW_REQUIRED',
         retryable: false,
         restore: {
@@ -489,7 +450,31 @@ export async function handleApiRoute(
   }
 
   if (method === 'GET' && url.pathname === '/api/capabilities') {
-    json(res, 200, await readCapabilities())
+    json(res, 200, await (options.capabilities ?? readCapabilities)())
+    return true
+  }
+
+  if (method === 'GET' && url.pathname === '/api/settings') {
+    json(res, 200, repository.getSettings())
+    return true
+  }
+
+  if (method === 'PATCH' && url.pathname === '/api/settings') {
+    const parsed = serverSettingsSchema.safeParse(await readBody(req))
+    if (!parsed.success) {
+      json(res, 400, {
+        error: 'Runtime settings are invalid',
+        code: 'VALIDATION_ERROR',
+        details: parsed.error.issues.map((issue) => ({
+          path: issue.path.join('.'),
+          message: issue.message,
+        })),
+      } satisfies ErrorResponse)
+      return true
+    }
+    const settings = repository.setSettings(parsed.data)
+    runner.setMaxConcurrent(settings.maxConcurrent)
+    json(res, 200, settings)
     return true
   }
 
@@ -499,7 +484,7 @@ export async function handleApiRoute(
       ok: oauth.ready,
       server: 'ready',
       database: 'ready',
-      queue: { active: runner.getActiveCount(), maxConcurrent: MAX_CONCURRENT },
+      queue: { active: runner.getActiveCount(), maxConcurrent: runner.getMaxConcurrent() },
       oauth: {
         ready: oauth.ready,
         ownership: oauth.ownership,
@@ -568,7 +553,7 @@ export function apiPlugin(): Plugin {
       const runner = new JobRunner(
         repository,
         (item, signal) => generation.execute(item, signal),
-        { maxConcurrent: MAX_CONCURRENT },
+        { maxConcurrent: repository.getSettings().maxConcurrent },
       )
       runner.start()
       void startOAuthProxy(OAUTH_PROXY_PORT)

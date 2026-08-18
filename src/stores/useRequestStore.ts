@@ -156,12 +156,12 @@ function toLegacyPayload(value: unknown): LegacyJobPayload | null {
     request: {
       prompt: legacy.prompt,
       approvedPrompt: legacy.prompt,
-      enhancedPrompt: params.mode === 'auto' ? legacy.prompt : null,
-      promptMode: params.mode === 'direct' ? 'faithful' : 'assisted',
+      enhancedPrompt: null,
+      promptMode: params.mode === 'direct' ? 'preserve' : 'adaptive',
       quality: enumValue(params.quality, ['auto', 'low', 'medium', 'high'] as const, 'auto'),
       size,
       format,
-      moderation: 'provider_default',
+      moderation: enumValue(params.moderation, ['low', 'auto'] as const, 'low'),
       orchestratorModel: stringValue(params.model, 'gpt-5.6-terra'),
       references: [],
       background,
@@ -171,8 +171,8 @@ function toLegacyPayload(value: unknown): LegacyJobPayload | null {
       n: requestedCount,
       workspaceId: typeof legacy.workspaceId === 'string' ? legacy.workspaceId : null,
       requestId: legacy.id,
-      useQualityGuide: params.useQualityGuide === true,
-      useStyleGuide: params.useStyleGuide === true,
+      useQualityGuide: params.mode !== 'direct' && params.useQualityGuide === true,
+      useStyleGuide: params.mode !== 'direct' && params.useStyleGuide === true,
     },
     status: terminalStatus,
     images,
@@ -342,7 +342,7 @@ export const useRequestStore = create<RequestState>((set, get) => ({
         window.dispatchEvent(new CustomEvent(COMPOSER_RESTORE_EVENT, {
           detail: { workspaceId, restore: error.restore },
         }))
-        set({ notice: setNotice('Legacy request restored for prompt review', 'info') })
+        set({ notice: setNotice('Legacy request restored to the composer', 'info') })
         return
       }
       const message = error instanceof Error ? error.message : 'Failed to retry request'

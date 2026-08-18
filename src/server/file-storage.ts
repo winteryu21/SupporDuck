@@ -4,7 +4,7 @@ import { randomBytes } from 'crypto'
 import { basename, join } from 'path'
 import { homedir } from 'os'
 import sharp from 'sharp'
-import type { ImageFormat } from '../shared/contracts.ts'
+import type { ImageFormat, PromptMode } from '../shared/contracts.ts'
 
 const BASE_DIR = join(homedir(), '.supporduck', 'generated')
 const THUMB_SIZE = 256
@@ -20,7 +20,7 @@ function getWorkspaceDir(workspaceId: string | null): string {
 }
 
 export type ImageMeta = {
-  schemaVersion?: 2 | 3
+  schemaVersion?: 2 | 3 | 4
   filename: string
   prompt: string
   userPrompt: string
@@ -60,12 +60,12 @@ export type ImageMeta = {
     approved: string
     sent: string
     revised: string | null
-    mode: 'faithful' | 'assisted'
+    mode: PromptMode | 'faithful' | 'assisted'
   }
   developerInstruction?: {
     text: string
     version: string
-    stage?: 'enhancement'
+    stage?: 'enhancement' | 'orchestration'
   }
   request?: {
     orchestratorModel: string | null
@@ -103,7 +103,7 @@ export type SaveImageOpts = {
   approvedPrompt: string
   sentPrompt: string
   revisedPrompt: string | null
-  promptMode: 'faithful' | 'assisted'
+  promptMode: PromptMode
   developerPrompt: string | null
   developerPromptVersion: string | null
   quality: string
@@ -115,7 +115,7 @@ export type SaveImageOpts = {
   orchestratorModel: string | null
   requestedImageModel: string
   providerImageModel: string | null
-  transport: 'oauth_images_generation' | 'oauth_images_edit'
+  transport: 'oauth_responses_image_generation' | 'oauth_images_generation' | 'oauth_images_edit'
   moderationDetails: Record<string, unknown> | null
   referenceCount: number
   workspaceId: string | null
@@ -230,7 +230,7 @@ function queueLegacyMetadataEnrichment(
   metaPath: string,
   meta: ImageMeta,
 ): void {
-  if (meta.schemaVersion === 3) return
+  if (meta.schemaVersion === 3 || meta.schemaVersion === 4) return
   if (
     meta.schemaVersion === 2 &&
     meta.requested &&
@@ -321,7 +321,7 @@ export function buildImageMetadata(
 ): ImageMeta {
   const compatibilityModel = opts.orchestratorModel ?? opts.requestedImageModel
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     filename,
     prompt: opts.sentPrompt,
     userPrompt: opts.originalPrompt,
@@ -335,7 +335,9 @@ export function buildImageMetadata(
     moderation: opts.moderation,
     model: compatibilityModel,
     imageModel: opts.providerImageModel,
-    provider: 'oauth-images',
+    provider: opts.transport === 'oauth_responses_image_generation'
+      ? 'oauth-responses'
+      : 'oauth-images',
     workspaceId: opts.workspaceId,
     createdAt: Date.now(),
     usage: opts.usage,
@@ -368,7 +370,7 @@ export function buildImageMetadata(
           developerInstruction: {
             text: opts.developerPrompt,
             version: opts.developerPromptVersion,
-            stage: 'enhancement' as const,
+            stage: 'orchestration' as const,
           },
         }
       : {}),

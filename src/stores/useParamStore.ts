@@ -37,9 +37,14 @@ export const PARAM_OPTIONS = {
     { value: 'auto', label: 'Auto' },
     { value: 'opaque', label: 'Opaque' },
   ],
+  moderation: [
+    { value: 'low', label: 'Low' },
+    { value: 'auto', label: 'Auto' },
+  ],
   mode: [
-    { value: 'faithful', label: 'Faithful' },
-    { value: 'assisted', label: 'Assisted' },
+    { value: 'direct', label: 'Direct' },
+    { value: 'preserve', label: 'Preserve' },
+    { value: 'adaptive', label: 'Adaptive' },
   ],
   orchestratorModel: [
     { value: 'gpt-5.6-terra', label: 'gpt-5.6-terra' },
@@ -61,32 +66,33 @@ export type ParamState = {
   customHeight: number
   format: ImageFormat
   background: 'auto' | 'opaque'
-  moderation: 'provider_default'
+  moderation: 'low' | 'auto'
   promptMode: PromptMode
   orchestratorModel: string
   n: number
   encodingQuality: number
   references: string[]
-  /** Assisted prompt-enhancement add-ons toggled by the user. */
+  /** Adaptive orchestration add-ons toggled by the user. */
   useQualityGuide: boolean
   useStyleGuide: boolean
 
-  setParam: <K extends keyof Omit<ParamState, 'setParam' | 'resetAll'>>(
+  setParam: <K extends keyof Omit<ParamState, 'setParam' | 'setPromptMode' | 'resetAll'>>(
     key: K,
     value: ParamState[K],
   ) => void
+  setPromptMode: (mode: PromptMode) => void
   resetAll: () => void
 }
 
-const DEFAULTS: Omit<ParamState, 'setParam' | 'resetAll'> = {
+const DEFAULTS: Omit<ParamState, 'setParam' | 'setPromptMode' | 'resetAll'> = {
   quality: 'auto',
   size: 'auto',
   customWidth: 1024,
   customHeight: 1024,
   format: 'png',
   background: 'auto',
-  moderation: 'provider_default',
-  promptMode: 'faithful',
+  moderation: 'low',
+  promptMode: 'preserve',
   orchestratorModel: DEFAULT_ORCHESTRATOR_MODEL,
   n: 1,
   encodingQuality: 90,
@@ -102,11 +108,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Translate persisted parameters to the current OAuth-supported contract. */
 export function migratePersistedParams(
   value: unknown,
-): Omit<ParamState, 'setParam' | 'resetAll'> {
+): Omit<ParamState, 'setParam' | 'setPromptMode' | 'resetAll'> {
   if (!isRecord(value)) return { ...DEFAULTS }
-  const promptMode = value.promptMode === 'faithful' || value.promptMode === 'assisted'
+  const promptMode: PromptMode | undefined = value.promptMode === 'direct' ||
+    value.promptMode === 'preserve' || value.promptMode === 'adaptive'
     ? value.promptMode
-    : value.mode === 'direct' ? 'faithful' : value.mode === 'auto' ? 'assisted' : undefined
+    : value.promptMode === 'faithful'
+      ? 'direct'
+      : value.promptMode === 'assisted' || value.mode === 'auto'
+        ? 'adaptive'
+        : value.mode === 'direct' ? 'preserve' : undefined
   const orchestratorModel = typeof value.orchestratorModel === 'string'
     ? value.orchestratorModel
     : typeof value.model === 'string' ? value.model : undefined
@@ -114,6 +125,7 @@ export function migratePersistedParams(
     ? value.encodingQuality
     : typeof value.outputCompression === 'number' ? value.outputCompression : undefined
 
+  const resolvedPromptMode = promptMode ?? DEFAULTS.promptMode
   return {
     ...DEFAULTS,
     quality: value.quality === 'low' || value.quality === 'medium' || value.quality === 'high'
@@ -124,16 +136,16 @@ export function migratePersistedParams(
     customHeight: typeof value.customHeight === 'number' ? value.customHeight : DEFAULTS.customHeight,
     format: value.format === 'jpeg' || value.format === 'webp' ? value.format : 'png',
     background: value.background === 'opaque' ? 'opaque' : 'auto',
-    moderation: 'provider_default',
-    promptMode: promptMode ?? DEFAULTS.promptMode,
+    moderation: value.moderation === 'auto' ? 'auto' : 'low',
+    promptMode: resolvedPromptMode,
     orchestratorModel: orchestratorModel ?? DEFAULTS.orchestratorModel,
     n: typeof value.n === 'number' ? Math.min(8, Math.max(1, Math.trunc(value.n))) : DEFAULTS.n,
     encodingQuality: encodingQuality === undefined
       ? DEFAULTS.encodingQuality
       : Math.min(100, Math.max(1, Math.trunc(encodingQuality))),
     references: [],
-    useQualityGuide: value.useQualityGuide === true,
-    useStyleGuide: value.useStyleGuide === true,
+    useQualityGuide: resolvedPromptMode === 'adaptive' && value.useQualityGuide === true,
+    useStyleGuide: resolvedPromptMode === 'adaptive' && value.useStyleGuide === true,
   }
 }
 
@@ -143,11 +155,17 @@ export const useParamStore = create<ParamState>()(
     (set) => ({
       ...DEFAULTS,
       setParam: (key, value) => set({ [key]: value }),
+      setPromptMode: (promptMode) => set({
+        promptMode,
+        ...(promptMode === 'adaptive'
+          ? {}
+          : { useQualityGuide: false, useStyleGuide: false }),
+      }),
       resetAll: () => set(DEFAULTS),
     }),
     {
       name: 'supporduck-params',
-      version: 3,
+      version: 4,
       migrate: (persisted) => migratePersistedParams(persisted),
       partialize: (state) => ({
         quality: state.quality,

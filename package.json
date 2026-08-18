@@ -13,6 +13,8 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@openai-oauth/core": "2.0.0",
+    "@openai-oauth/local": "2.0.0",
     "better-sqlite3": "13.0.3",
     "lucide-react": "^1.32.0",
     "openai-oauth": "2.0.0",

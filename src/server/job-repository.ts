@@ -5,6 +5,9 @@ import { dirname, join } from 'path'
 import { randomBytes } from 'crypto'
 import {
   DEFAULT_ORCHESTRATOR_MODEL,
+  DEFAULT_IMAGE_CONCURRENCY,
+  MAX_IMAGE_CONCURRENCY,
+  MIN_IMAGE_CONCURRENCY,
   MAX_AUTO_RETRIES,
   PIPELINE_VERSION,
   generateRequestSchema,
@@ -15,6 +18,8 @@ import {
   type JobStatus,
   type NormalizedGenerateRequest,
   type PublicGenerateRequest,
+  type PromptMode,
+  type ServerSettings,
 } from '../shared/contracts.ts'
 
 const DEFAULT_DB_PATH = join(homedir(), '.supporduck', 'supporduck.sqlite')
@@ -103,23 +108,19 @@ function stringValue(value: unknown, fallback: string): string {
 }
 
 /** Normalize persisted v1/v2 request JSON without rewriting the database row. */
-function parseRequest(raw: string, preparedPrompt: string | null = null): NormalizedGenerateRequest {
+function parseRequest(raw: string): NormalizedGenerateRequest {
   const value = JSON.parse(raw) as unknown
   const current = generateRequestSchema.safeParse(value)
   if (current.success) return current.data
   if (!isRecord(value)) throw new Error('Stored generation request is invalid')
 
   const prompt = stringValue(value.prompt, 'Legacy image request')
-  const promptMode = value.promptMode === 'faithful' || value.promptMode === 'assisted'
-    ? value.promptMode
-    : value.mode === 'direct' ? 'faithful' : 'assisted'
-  const storedEnhancedPrompt = typeof value.enhancedPrompt === 'string'
-    ? value.enhancedPrompt
-    : preparedPrompt
-  const enhancedPrompt = promptMode === 'assisted' ? storedEnhancedPrompt ?? prompt : null
-  const approvedPrompt = typeof value.approvedPrompt === 'string'
-    ? value.approvedPrompt
-    : promptMode === 'assisted' ? enhancedPrompt ?? prompt : prompt
+  const legacyMode = value.promptMode ?? value.mode
+  const promptMode: PromptMode = legacyMode === 'faithful'
+    ? 'direct'
+    : legacyMode === 'direct' || legacyMode === 'preserve'
+      ? 'preserve'
+      : 'adaptive'
   const rawBackground = value.background
   const background = rawBackground === 'opaque' ? 'opaque' : 'auto'
   const format = value.format === 'jpeg' || value.format === 'webp' ? value.format : 'png'
@@ -129,8 +130,8 @@ function parseRequest(raw: string, preparedPrompt: string | null = null): Normal
 
   return generateRequestSchema.parse({
     prompt,
-    approvedPrompt,
-    enhancedPrompt,
+    approvedPrompt: prompt,
+    enhancedPrompt: null,
     promptMode,
     orchestratorModel: stringValue(
       value.orchestratorModel,
@@ -139,7 +140,9 @@ function parseRequest(raw: string, preparedPrompt: string | null = null): Normal
     quality: value.quality,
     size: value.size,
     format,
-    moderation: 'provider_default',
+    moderation: promptMode === 'direct'
+      ? 'provider_default'
+      : value.moderation === 'auto' ? 'auto' : 'low',
     references: Array.isArray(value.references) ? value.references : [],
     background,
     ...(format !== 'png' && encodingQuality !== undefined
@@ -148,8 +151,8 @@ function parseRequest(raw: string, preparedPrompt: string | null = null): Normal
     n: value.n,
     workspaceId: typeof value.workspaceId === 'string' ? value.workspaceId : null,
     requestId: typeof value.requestId === 'string' ? value.requestId : undefined,
-    useQualityGuide: value.useQualityGuide === true,
-    useStyleGuide: value.useStyleGuide === true,
+    useQualityGuide: promptMode === 'adaptive' && value.useQualityGuide === true,
+    useStyleGuide: promptMode === 'adaptive' && value.useStyleGuide === true,
     pipelineVersion: PIPELINE_VERSION,
   })
 }
@@ -224,6 +227,12 @@ export class JobRepository {
         UNIQUE(job_id, item_index)
       );
 
+      CREATE TABLE IF NOT EXISTS app_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
       CREATE INDEX IF NOT EXISTS idx_jobs_workspace_created
         ON jobs(workspace_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_job_items_schedulable
@@ -233,6 +242,28 @@ export class JobRepository {
 
   close(): void {
     this.db.close()
+  }
+
+  getSettings(): ServerSettings {
+    const row = this.db.prepare<[], { value: string }>(
+      "SELECT value FROM app_settings WHERE key = 'maxConcurrent'",
+    ).get()
+    const parsed = row ? Number(row.value) : Number.NaN
+    return {
+      maxConcurrent: Number.isInteger(parsed) &&
+        parsed >= MIN_IMAGE_CONCURRENCY && parsed <= MAX_IMAGE_CONCURRENCY
+        ? parsed
+        : DEFAULT_IMAGE_CONCURRENCY,
+    }
+  }
+
+  setSettings(settings: ServerSettings): ServerSettings {
+    this.db.prepare(`
+      INSERT INTO app_settings (key, value, updated_at)
+      VALUES ('maxConcurrent', @value, @now)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    `).run({ value: String(settings.maxConcurrent), now: Date.now() })
+    return this.getSettings()
   }
 
   createJob(
@@ -369,7 +400,7 @@ export class JobRepository {
     const row = this.db.prepare<[{ id: string }], Pick<JobRow, 'request_json' | 'prepared_prompt'>>(
       'SELECT request_json, prepared_prompt FROM jobs WHERE id = @id',
     ).get({ id: jobId })
-    return row ? parseRequest(row.request_json, row.prepared_prompt) : null
+    return row ? parseRequest(row.request_json) : null
   }
 
   isLegacyPipelineJob(jobId: string): boolean {
@@ -442,7 +473,7 @@ export class JobRepository {
         itemId: row.id,
         index: row.item_index,
         attempt: row.attempt + 1,
-        request: parseRequest(row.request_json, row.prepared_prompt),
+        request: parseRequest(row.request_json),
       }
     })
     return claim()
@@ -657,7 +688,7 @@ export class JobRepository {
     const itemRows = this.db.prepare<[{ jobId: string }], ItemRow>(`
       SELECT * FROM job_items WHERE job_id = @jobId ORDER BY item_index
     `).all({ jobId: row.id })
-    const request = parseRequest(row.request_json, row.prepared_prompt)
+    const request = parseRequest(row.request_json)
     const progress = emptyProgress(itemRows.length)
     const items: GenerationJobItem[] = itemRows.map((item): GenerationJobItem => {
       if (item.status === 'completed') progress.succeeded++

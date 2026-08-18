@@ -17,28 +17,37 @@ function background(value: string | null): NonNullable<GenerateParams['backgroun
 export function entryToGalleryView(entry: HistoryEntry): GalleryView {
   const provenance = entry.promptProvenance
   const request = entry.request
-  const promptMode = provenance?.mode ?? (
-    entry.mode === 'direct' || entry.mode === 'faithful' ? 'faithful' : 'assisted'
-  )
+  const storedMode = provenance?.mode ?? entry.mode
+  const promptMode = storedMode === 'direct' && provenance
+    ? 'direct'
+    : storedMode === 'faithful'
+      ? 'direct'
+      : storedMode === 'direct' || storedMode === 'preserve'
+        ? 'preserve'
+        : 'adaptive'
+  const originalPrompt = provenance?.original ?? (entry.userPrompt || entry.prompt)
+  const storedModeration = request?.moderation ?? entry.moderation
 
   return {
     filename: entry.filename,
     workspaceId: entry.workspaceId,
-    prompt: provenance?.original ?? (entry.userPrompt || entry.prompt),
+    prompt: originalPrompt,
     revisedPrompt: provenance?.revised ?? entry.revisedPrompt,
     createdAt: entry.createdAt,
     params: {
       quality: quality(request?.quality ?? entry.quality),
       size: request?.size ?? entry.requested?.size ?? entry.size,
       format: request?.format ?? entry.requested?.format ?? format(entry.format),
-      approvedPrompt: provenance?.approved ?? entry.prompt,
-      enhancedPrompt: provenance?.enhanced ?? (promptMode === 'faithful' ? null : entry.prompt),
+      approvedPrompt: originalPrompt,
+      enhancedPrompt: null,
       promptMode,
       orchestratorModel: request
         ? request.orchestratorModel ?? DEFAULT_ORCHESTRATOR_MODEL
         : entry.requested?.orchestratorModel ?? entry.requested?.model ?? entry.model,
       background: background(request?.background ?? entry.background),
-      moderation: 'provider_default',
+      moderation: promptMode === 'direct'
+        ? 'provider_default'
+        : storedModeration === 'auto' ? 'auto' : 'low',
       encodingQuality: request?.encodingQuality ?? entry.outputCompression ?? undefined,
     },
     requestedSize: request?.size ?? entry.requested?.size ?? entry.size,

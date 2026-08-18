@@ -4,9 +4,10 @@ import {
   ProviderError,
   buildImageEditPayload,
   buildImageGenerationPayload,
-  enhanceImagePrompt,
+  buildResponsesImagePayload,
   generateImage,
   parseImageGenerationResponse,
+  parseResponsesImageResponse,
 } from './image-gen.ts'
 
 const onePixelPng =
@@ -17,7 +18,9 @@ function request(overrides: Record<string, unknown> = {}) {
   return generateRequestSchema.parse({
     prompt,
     approvedPrompt: prompt,
-    promptMode: 'faithful',
+    enhancedPrompt: null,
+    promptMode: 'preserve',
+    moderation: 'low',
     orchestratorModel: 'gpt-5.6-terra',
     size: '1024x1232',
     quality: 'low',
@@ -26,14 +29,31 @@ function request(overrides: Record<string, unknown> = {}) {
   })
 }
 
-describe('OAuth Images generation', () => {
-  it('preserves the approved prompt and sends only supported generation options', () => {
-    const input = request()
+function directRequest(overrides: Record<string, unknown> = {}) {
+  return request({
+    promptMode: 'direct',
+    moderation: 'provider_default',
+    ...overrides,
+  })
+}
+
+describe('Direct OAuth Images generation', () => {
+  it('defaults omitted Direct moderation to provider control', () => {
+    const prompt = 'Direct default'
+    expect(generateRequestSchema.parse({
+      prompt,
+      approvedPrompt: prompt,
+      promptMode: 'direct',
+    }).moderation).toBe('provider_default')
+  })
+
+  it('preserves the prompt and sends only supported generation options', () => {
+    const input = directRequest()
     const payload = buildImageGenerationPayload(input)
 
     expect(payload).toEqual({
       model: 'gpt-image-2',
-      prompt: input.approvedPrompt,
+      prompt: input.prompt,
       quality: 'low',
       size: '1024x1232',
       background: 'opaque',
@@ -41,17 +61,16 @@ describe('OAuth Images generation', () => {
     expect(JSON.stringify(payload)).not.toMatch(/orchestrator|web_search|output_format|compression|moderation|"n"/)
   })
 
-  it('uses the minimal OAuth payload for provider-default options', () => {
-    const input = request({ quality: 'auto', size: 'auto', background: 'auto' })
-
+  it('uses the minimal payload for provider-default options', () => {
+    const input = directRequest({ quality: 'auto', size: 'auto', background: 'auto' })
     expect(buildImageGenerationPayload(input)).toEqual({
       model: 'gpt-image-2',
-      prompt: input.approvedPrompt,
+      prompt: input.prompt,
     })
   })
 
   it('builds inspected reference images as standard multipart edit fields', () => {
-    const payload = buildImageEditPayload(request({ references: [onePixelPng] }))
+    const payload = buildImageEditPayload(directRequest({ references: [onePixelPng] }))
     const images = payload.getAll('image[]')
 
     expect(payload.get('model')).toBe('gpt-image-2')
@@ -63,17 +82,14 @@ describe('OAuth Images generation', () => {
     expect((images[0] as Blob).type).toBe('image/png')
   })
 
-  it('calls the OAuth Images generation route and parses image provenance', async () => {
+  it('calls only the OAuth Images route and records provenance', async () => {
     const paths: string[] = []
-    const result = await generateImage(request(), new AbortController().signal, async (path) => {
+    const result = await generateImage(directRequest(), new AbortController().signal, async (path) => {
       paths.push(path)
       return new Response(JSON.stringify({
         id: 'resp_123',
         model: 'gpt-image-2',
-        data: [{
-          b64_json: onePixelPng,
-          revised_prompt: 'Provider revision',
-        }],
+        data: [{ b64_json: onePixelPng, revised_prompt: 'Provider revision' }],
         usage: { input_tokens: 10 },
       }), { headers: { 'Content-Type': 'application/json' } })
     })
@@ -94,7 +110,7 @@ describe('OAuth Images generation', () => {
     let capturedPath = ''
     let capturedBody: BodyInit | null | undefined
     const result = await generateImage(
-      request({ references: [onePixelPng] }),
+      directRequest({ references: [onePixelPng] }),
       new AbortController().signal,
       async (path, init) => {
         capturedPath = path
@@ -113,53 +129,121 @@ describe('OAuth Images generation', () => {
       expect.objectContaining<Partial<ProviderError>>({ code: 'empty_response', status: 422 }),
     )
   })
+})
 
-  it('retains moderation details from structured provider errors', () => {
-    expect(() => parseImageGenerationResponse({
+describe('integrated OAuth Responses generation', () => {
+  it('separates the exact Preserve prompt from its developer instruction', () => {
+    const input = request()
+    const payload = buildResponsesImagePayload(input)
+    const messages = payload.input as Array<{ role: string; content: unknown }>
+    const tools = payload.tools as Array<Record<string, unknown>>
+
+    expect(messages[1]).toEqual({ role: 'user', content: input.prompt })
+    expect(messages[0].content).toContain('Relay the user input to image_generation verbatim')
+    expect(tools).toEqual([{
+      type: 'image_generation',
+      quality: 'low',
+      size: '1024x1232',
+      moderation: 'low',
+      background: 'opaque',
+    }])
+    expect(payload.tool_choice).toBe('auto')
+    expect(JSON.stringify(payload)).not.toMatch(/web_search|gpt-image|output_format|compression|"n"/)
+  })
+
+  it('allows Adaptive guidance without changing the user message', () => {
+    const input = request({
+      promptMode: 'adaptive',
+      useQualityGuide: true,
+      useStyleGuide: true,
+    })
+    const payload = buildResponsesImagePayload(input)
+    const messages = payload.input as Array<{ role: string; content: string }>
+
+    expect(messages[1].content).toBe(input.prompt)
+    expect(messages[0].content).toContain('You may clarify, reorganize, or enrich the prompt')
+    expect(messages[0].content).toContain('Quality guidelines')
+    expect(messages[0].content).toContain('Style handling')
+  })
+
+  it('includes MIME-checked references in the same Responses request', () => {
+    const payload = buildResponsesImagePayload(request({ references: [onePixelPng] }))
+    const messages = payload.input as Array<{ role: string; content: unknown }>
+    const content = messages[1].content as Array<Record<string, string>>
+
+    expect(content[0]).toEqual({
+      type: 'input_image',
+      image_url: `data:image/png;base64,${onePixelPng}`,
+    })
+    expect(content[1]).toEqual({
+      type: 'input_text',
+      text: '  Keep these spaces\nand this line.  ',
+    })
+  })
+
+  it('calls only Responses and parses the image tool output', async () => {
+    let capturedPath = ''
+    let capturedPayload: Record<string, unknown> = {}
+    const result = await generateImage(request(), new AbortController().signal, async (path, init) => {
+      capturedPath = path
+      capturedPayload = JSON.parse(String(init.body)) as Record<string, unknown>
+      return new Response(JSON.stringify({
+        id: 'resp_tool_123',
+        output: [{
+          type: 'image_generation_call',
+          result: onePixelPng,
+          revised_prompt: 'Provider-revised image prompt',
+          moderation_details: { filtered: false },
+        }],
+        usage: { total_tokens: 42 },
+      }))
+    })
+
+    expect(capturedPath).toBe('/v1/responses')
+    expect(capturedPayload).toHaveProperty('tools')
+    expect(result).toMatchObject({
+      b64: onePixelPng,
+      revisedPrompt: 'Provider-revised image prompt',
+      responseId: 'resp_tool_123',
+      requestedImageModel: 'managed',
+      imageModel: null,
+      moderationDetails: { filtered: false },
+      transport: 'oauth_responses_image_generation',
+    })
+  })
+
+  it('classifies an explicit refusal and an empty tool result as terminal', () => {
+    const input = request()
+    expect(() => parseResponsesImageResponse({
+      output: [{ type: 'message', content: [{ type: 'refusal', refusal: 'No' }] }],
+    }, input)).toThrowError(expect.objectContaining<Partial<ProviderError>>({
+      code: 'safety_refusal',
+      status: 422,
+    }))
+    expect(() => parseResponsesImageResponse({ output: [] }, input)).toThrowError(
+      expect.objectContaining<Partial<ProviderError>>({ code: 'empty_response', status: 422 }),
+    )
+  })
+
+  it('retains structured provider moderation errors', () => {
+    expect(() => parseResponsesImageResponse({
       error: {
         message: 'Blocked',
         code: 'moderation_blocked',
-        moderation_details: { moderation_stage: 'input', categories: ['violence'] },
+        moderation_details: { moderation_stage: 'input' },
       },
-    })).toThrowError(expect.objectContaining<Partial<ProviderError>>({
+    }, request())).toThrowError(expect.objectContaining<Partial<ProviderError>>({
       code: 'moderation_blocked',
-      moderationDetails: { moderation_stage: 'input', categories: ['violence'] },
+      moderationDetails: { moderation_stage: 'input' },
     }))
   })
-})
 
-describe('Assisted prompt enhancement', () => {
-  it('uses a separate text-only Responses request and preserves the source text', async () => {
-    let capturedPath = ''
-    let capturedBody: Record<string, unknown> = {}
-    const original = '  Source prompt\nwith whitespace.  '
-    const enhanced = await enhanceImagePrompt({
-      prompt: original,
-      orchestratorModel: 'gpt-5.6-terra',
-      useQualityGuide: true,
-      useStyleGuide: false,
-    }, new AbortController().signal, async (path, init) => {
-      capturedPath = path
-      capturedBody = JSON.parse(String(init.body)) as Record<string, unknown>
-      return new Response(JSON.stringify({ output_text: 'Enhanced result' }))
-    })
-
-    expect(enhanced).toBe('Enhanced result')
-    expect(capturedPath).toBe('/v1/responses')
-    expect(capturedBody).not.toHaveProperty('tools')
-    const input = capturedBody.input as Array<{ role: string; content: string }>
-    expect(input[1]).toEqual({ role: 'user', content: original })
-    expect(input[0].content).toContain('Quality guidelines')
-  })
-
-  it('does not turn an enhancer refusal into generation', async () => {
-    await expect(enhanceImagePrompt({
-      prompt: 'Source prompt',
-      orchestratorModel: 'gpt-5.6-terra',
-      useQualityGuide: false,
-      useStyleGuide: false,
-    }, new AbortController().signal, async () => new Response(JSON.stringify({
-      output: [{ type: 'message', content: [{ type: 'refusal', refusal: 'No' }] }],
-    })))).rejects.toMatchObject({ code: 'safety_refusal', status: 422 })
+  it.each([
+    ['rate_limit_exceeded', 429],
+    ['server_error', 502],
+  ] as const)('preserves transient %s response failures', (code, status) => {
+    expect(() => parseResponsesImageResponse({
+      error: { message: code, code },
+    }, request())).toThrowError(expect.objectContaining<Partial<ProviderError>>({ code, status }))
   })
 })

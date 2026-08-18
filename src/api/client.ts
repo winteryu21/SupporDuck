@@ -1,8 +1,6 @@
 import type {
   CapabilitiesResponse,
   ErrorResponse,
-  EnhancePromptRequest,
-  EnhancePromptResponse,
   GenerateRequest,
   GeneratedImage,
   GenerationJob,
@@ -10,6 +8,7 @@ import type {
   ImageFormat,
   JobsResponse,
   PromptMode,
+  ServerSettings,
 } from '../shared/contracts.ts'
 
 export type {
@@ -19,23 +18,11 @@ export type {
   GenerationJob,
   HealthResponse,
   JobsResponse,
+  ServerSettings,
 } from '../shared/contracts.ts'
 
 export type SubmitResponse = {
   jobId: string
-}
-
-/** Generate an editable Assisted prompt without creating a queue job. */
-export function apiEnhancePrompt(
-  request: EnhancePromptRequest,
-  signal?: AbortSignal,
-): Promise<EnhancePromptResponse> {
-  return requestJson('/api/prompts/enhance', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(request),
-    signal,
-  })
 }
 
 export type LegacyJobPayload = {
@@ -153,6 +140,18 @@ export function apiLoadCapabilities(): Promise<CapabilitiesResponse> {
   return requestJson('/api/capabilities')
 }
 
+export function apiLoadSettings(): Promise<ServerSettings> {
+  return requestJson('/api/settings')
+}
+
+export function apiUpdateSettings(settings: ServerSettings): Promise<ServerSettings> {
+  return requestJson('/api/settings', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(settings),
+  })
+}
+
 export async function apiLoadHealth(): Promise<HealthResponse> {
   const response = await fetch('/api/health')
   const data = await response.json().catch(() => null) as HealthResponse | null
@@ -169,7 +168,7 @@ export function apiImportLegacyJobs(jobs: LegacyJobPayload[]): Promise<{ importe
 }
 
 export type HistoryEntry = {
-  schemaVersion?: 2 | 3
+  schemaVersion?: 2 | 3 | 4
   filename: string
   prompt: string
   userPrompt: string
@@ -210,7 +209,7 @@ export type HistoryEntry = {
   developerInstruction?: {
     text: string
     version: string
-    stage?: 'enhancement'
+    stage?: 'enhancement' | 'orchestration'
   }
   request?: {
     orchestratorModel: string | null

@@ -24,8 +24,9 @@ function formatDate(timestamp: number): string {
 }
 
 function modeLabel(mode?: string): string {
-  if (mode === 'faithful' || mode === 'direct') return 'Faithful'
-  return 'Assisted'
+  if (mode === 'direct' || mode === 'faithful') return 'Direct'
+  if (mode === 'preserve') return 'Preserve'
+  return 'Adaptive'
 }
 
 function jobParams(job: RequestItem): GenerateParams {

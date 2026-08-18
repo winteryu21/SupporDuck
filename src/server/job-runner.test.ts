@@ -7,7 +7,8 @@ function request(n: number) {
   return generateRequestSchema.parse({
     prompt: 'Runner test',
     approvedPrompt: 'Runner test',
-    promptMode: 'faithful',
+    promptMode: 'preserve',
+    moderation: 'low',
     n,
     background: 'opaque',
   })
@@ -49,7 +50,7 @@ describe('JobRunner', () => {
       await new Promise((resolve) => setTimeout(resolve, 15))
       active--
       return image(item.index)
-    })
+    }, { maxConcurrent: 3 })
     runner.start()
 
     await waitFor(() => {
@@ -109,6 +110,34 @@ describe('JobRunner', () => {
     await waitFor(() => repository.getJob(job.id)?.status === 'failed')
     expect(calls).toBe(5)
     expect(repository.getJob(job.id)?.items[0].attempt).toBe(5)
+
+    await runner.stop()
+    repository.close()
+  })
+
+  it('applies a new concurrency limit without aborting active items', async () => {
+    const repository = new JobRepository(':memory:')
+    const job = repository.createJob(request(8), { id: 'job_dynamic_concurrency' })
+    let active = 0
+    let maxAfterIncrease = 0
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const runner = new JobRunner(repository, async (item) => {
+      active++
+      maxAfterIncrease = Math.max(maxAfterIncrease, active)
+      await gate
+      active--
+      return image(item.index)
+    }, { maxConcurrent: 2 })
+    runner.start()
+
+    await waitFor(() => active === 2)
+    runner.setMaxConcurrent(5)
+    await waitFor(() => active === 5)
+    expect(runner.getMaxConcurrent()).toBe(5)
+    release()
+    await waitFor(() => repository.getJob(job.id)?.status === 'completed')
+    expect(maxAfterIncrease).toBe(5)
 
     await runner.stop()
     repository.close()

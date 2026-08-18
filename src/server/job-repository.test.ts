@@ -10,7 +10,8 @@ function request(overrides: Record<string, unknown> = {}) {
   return generateRequestSchema.parse({
     prompt: 'A test image',
     approvedPrompt: 'A test image',
-    promptMode: 'faithful',
+    promptMode: 'preserve',
+    moderation: 'low',
     n: 2,
     background: 'opaque',
     ...overrides,
@@ -130,7 +131,7 @@ describe('JobRepository', () => {
     }
   })
 
-  it('interrupts and faithfully normalizes jobs from the previous Images contract', () => {
+  it('interrupts and normalizes jobs from the previous Images contract', () => {
     const databasePath = join(process.cwd(), 'node_modules', '.tmp', `jobs-${randomUUID()}.sqlite`)
     try {
       new JobRepository(databasePath).close()
@@ -166,7 +167,7 @@ describe('JobRepository', () => {
         request: {
           prompt: 'Legacy prompt',
           approvedPrompt: 'Legacy prompt',
-          promptMode: 'faithful',
+          promptMode: 'direct',
           moderation: 'provider_default',
           format: 'webp',
           encodingQuality: 82,
@@ -175,6 +176,25 @@ describe('JobRepository', () => {
       })
       expect(repository.retryJob('job_legacy_pipeline', 'all')).toBeNull()
       repository.close()
+    } finally {
+      for (const suffix of ['', '-wal', '-shm']) {
+        const path = `${databasePath}${suffix}`
+        if (existsSync(path)) unlinkSync(path)
+      }
+    }
+  })
+
+  it('persists the global image concurrency setting', () => {
+    const databasePath = join(process.cwd(), 'node_modules', '.tmp', `jobs-${randomUUID()}.sqlite`)
+    try {
+      const firstProcess = new JobRepository(databasePath)
+      expect(firstProcess.getSettings()).toEqual({ maxConcurrent: 48 })
+      firstProcess.setSettings({ maxConcurrent: 17 })
+      firstProcess.close()
+
+      const secondProcess = new JobRepository(databasePath)
+      expect(secondProcess.getSettings()).toEqual({ maxConcurrent: 17 })
+      secondProcess.close()
     } finally {
       for (const suffix of ['', '-wal', '-shm']) {
         const path = `${databasePath}${suffix}`

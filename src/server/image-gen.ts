@@ -1,10 +1,8 @@
 import { DEFAULT_IMAGE_MODEL, OAUTH_PROXY_URL } from './constants.ts'
-import { buildEnhancerPrompt } from './prompts.ts'
+import { buildOrchestratorPrompt } from './prompts.ts'
 import { ensureOAuthReady } from './oauth-proxy.ts'
-import type {
-  NormalizedEnhancePromptRequest,
-  NormalizedGenerateRequest,
-} from '../shared/contracts.ts'
+import { requestWithOAuth } from './oauth-transport.ts'
+import type { NormalizedGenerateRequest } from '../shared/contracts.ts'
 
 const UPSTREAM_TIMEOUT_MS = 4 * 60 * 1000
 
@@ -26,6 +24,7 @@ type ResponseContent = {
 }
 
 type ResponseOutput = {
+  id?: string
   type?: string
   status?: string
   result?: string
@@ -36,9 +35,11 @@ type ResponseOutput = {
 
 export type ResponsesApiResponse = ErrorPayload & {
   id?: string
+  status?: string
   output_text?: string
   output?: ResponseOutput[]
   usage?: Record<string, unknown>
+  moderation_details?: ModerationDetails
 }
 
 type ImageResponseData = {
@@ -55,7 +56,10 @@ export type ImagesApiResponse = ErrorPayload & {
   moderation_details?: ModerationDetails
 }
 
-export type ImageTransport = 'oauth_images_generation' | 'oauth_images_edit'
+export type ImageTransport =
+  | 'oauth_responses_image_generation'
+  | 'oauth_images_generation'
+  | 'oauth_images_edit'
 
 export type ProviderImageResult = {
   b64: string
@@ -125,7 +129,7 @@ async function toProviderError(response: Response): Promise<ProviderError> {
   )
 }
 
-async function providerFetch(path: string, init: RequestInit, signal: AbortSignal): Promise<Response> {
+async function proxyProviderFetch(path: string, init: RequestInit, signal: AbortSignal): Promise<Response> {
   const oauth = await ensureOAuthReady()
   if (!oauth.ready) {
     throw new ProviderError(oauth.error ?? 'OAuth proxy unavailable', 503, 'oauth_unavailable', null)
@@ -135,6 +139,25 @@ async function providerFetch(path: string, init: RequestInit, signal: AbortSigna
   const combinedSignal = AbortSignal.any([signal, timeoutSignal])
   try {
     const response = await fetch(`${OAUTH_PROXY_URL}${path}`, { ...init, signal: combinedSignal })
+    if (!response.ok) throw await toProviderError(response)
+    return response
+  } catch (error) {
+    if (timeoutSignal.aborted && !signal.aborted) {
+      throw new ProviderError('OpenAI request timed out', 504, 'timeout', null)
+    }
+    throw error
+  }
+}
+
+async function responsesProviderFetch(
+  path: string,
+  init: RequestInit,
+  signal: AbortSignal,
+): Promise<Response> {
+  const timeoutSignal = AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)
+  const combinedSignal = AbortSignal.any([signal, timeoutSignal])
+  try {
+    const response = await requestWithOAuth(path, { ...init, signal: combinedSignal })
     if (!response.ok) throw await toProviderError(response)
     return response
   } catch (error) {
@@ -196,6 +219,99 @@ function referenceFiles(references: string[]): Array<{ bytes: ArrayBuffer; mime:
     new Uint8Array(bytes).set(buffer)
     return { bytes, mime }
   })
+}
+
+function buildResponsesUserContent(request: NormalizedGenerateRequest): string | Array<Record<string, string>> {
+  if (request.references.length === 0) return request.prompt
+
+  const references = referenceFiles(request.references).map((reference) => ({
+    type: 'input_image',
+    image_url: `data:${reference.mime};base64,${Buffer.from(reference.bytes).toString('base64')}`,
+  }))
+  return [...references, { type: 'input_text', text: request.prompt }]
+}
+
+/** Build the integrated OAuth Responses image-tool request. */
+export function buildResponsesImagePayload(
+  request: NormalizedGenerateRequest,
+): Record<string, unknown> {
+  if (request.promptMode === 'direct') {
+    throw new Error('Direct mode does not use the Responses image tool')
+  }
+
+  return {
+    model: request.orchestratorModel,
+    input: [
+      {
+        role: 'developer',
+        content: buildOrchestratorPrompt({
+          mode: request.promptMode,
+          useQualityGuide: request.useQualityGuide,
+          useStyleGuide: request.useStyleGuide,
+        }),
+      },
+      { role: 'user', content: buildResponsesUserContent(request) },
+    ],
+    tools: [{
+      type: 'image_generation',
+      quality: request.quality,
+      size: request.size,
+      moderation: request.moderation,
+      ...(request.background === 'auto' ? {} : { background: request.background }),
+    }],
+    tool_choice: 'auto',
+    stream: false,
+  }
+}
+
+function responseErrorStatus(code: string | undefined): number {
+  const normalized = code?.toLowerCase() ?? ''
+  if (normalized.includes('rate_limit')) return 429
+  if (normalized.includes('server') || normalized.includes('timeout')) return 502
+  return 422
+}
+
+/** Parse a completed Responses payload without guessing an unreported image model. */
+export function parseResponsesImageResponse(
+  body: ResponsesApiResponse,
+  request: NormalizedGenerateRequest,
+): ProviderImageResult {
+  if (body.error) {
+    throw new ProviderError(
+      body.error.message ?? 'OpenAI returned an error',
+      responseErrorStatus(body.error.code ?? body.error.type),
+      body.error.code ?? body.error.type ?? null,
+      null,
+      body.error.moderation_details ?? null,
+    )
+  }
+
+  const image = (body.output ?? []).find((item) => (
+    item.type === 'image_generation_call' && typeof item.result === 'string' && item.result.length > 0
+  ))
+  if (!image?.result) {
+    const refusal = extractRefusal(body)
+    if (refusal) throw new ProviderError(refusal, 422, 'safety_refusal', null)
+    const outputText = extractOutputText(body)
+    throw new ProviderError(
+      outputText ?? 'Responses API returned no generated image',
+      422,
+      'empty_response',
+      null,
+    )
+  }
+
+  return {
+    b64: image.result,
+    revisedPrompt: image.revised_prompt ?? null,
+    usage: body.usage ?? null,
+    responseId: body.id ?? null,
+    textPrompt: request.prompt,
+    requestedImageModel: 'managed',
+    imageModel: null,
+    moderationDetails: image.moderation_details ?? body.moderation_details ?? null,
+    transport: 'oauth_responses_image_generation',
+  }
 }
 
 /** Build one OAuth Images generation request without local encoding options. */
@@ -263,11 +379,10 @@ export function parseImageGenerationResponse(
   }
 }
 
-/** Generate or edit one image through the OAuth proxy's supported Images routes. */
-export async function generateImage(
+async function generateDirectImage(
   request: NormalizedGenerateRequest,
   signal: AbortSignal,
-  transport: ProviderTransport = providerFetch,
+  transport: ProviderTransport,
 ): Promise<ProviderImageResult> {
   const editing = request.references.length > 0
   const response = await transport(
@@ -292,45 +407,31 @@ export async function generateImage(
   }
 }
 
-/** Run the explicit Assisted-mode prompt enhancement pass before creating a job. */
-export async function enhanceImagePrompt(
-  request: NormalizedEnhancePromptRequest,
+async function generateOrchestratedImage(
+  request: NormalizedGenerateRequest,
   signal: AbortSignal,
-  transport: ProviderTransport = providerFetch,
-): Promise<string> {
+  transport: ProviderTransport,
+): Promise<ProviderImageResult> {
   const response = await transport('/v1/responses', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model: request.orchestratorModel,
-      input: [
-        {
-          role: 'developer',
-          content: buildEnhancerPrompt({
-            useQualityGuide: request.useQualityGuide,
-            useStyleGuide: request.useStyleGuide,
-          }),
-        },
-        { role: 'user', content: request.prompt },
-      ],
-      reasoning: { effort: 'low' },
-      max_output_tokens: 4_000,
-      stream: false,
-    }),
+    body: JSON.stringify(buildResponsesImagePayload(request)),
   }, signal)
-  const body = await response.json() as ResponsesApiResponse
-  if (body.error) {
-    throw new ProviderError(
-      body.error.message ?? 'Prompt enhancement failed',
-      body.error.code === 'moderation_blocked' ? 422 : 502,
-      body.error.code ?? body.error.type ?? null,
-      null,
-      body.error.moderation_details ?? null,
-    )
+  const parsed = parseResponsesImageResponse(await response.json() as ResponsesApiResponse, request)
+  return {
+    ...parsed,
+    responseId: parsed.responseId ?? response.headers.get('x-request-id'),
   }
-  const refusal = extractRefusal(body)
-  if (refusal) throw new ProviderError(refusal, 422, 'safety_refusal', null)
-  const prompt = extractOutputText(body)
-  if (!prompt) throw new ProviderError('Prompt enhancer returned no text', 422, 'empty_response', null)
-  return prompt
+}
+
+/** Generate one image through the mode-specific OAuth path. */
+export function generateImage(
+  request: NormalizedGenerateRequest,
+  signal: AbortSignal,
+  transport?: ProviderTransport,
+): Promise<ProviderImageResult> {
+  if (request.promptMode === 'direct') {
+    return generateDirectImage(request, signal, transport ?? proxyProviderFetch)
+  }
+  return generateOrchestratedImage(request, signal, transport ?? responsesProviderFetch)
 }

@@ -90,7 +90,7 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
   const actual = asRecord(meta?.actual)
   const usage = asRecord(providerOutput?.usage) ?? asRecord(meta?.usage)
   const moderationDetails = asRecord(providerOutput?.moderationDetails)
-  const isV3 = meta?.schemaVersion === 3 && provenance !== null
+  const isV3 = (meta?.schemaVersion === 3 || meta?.schemaVersion === 4) && provenance !== null
   const requestedSize = fmtRequestedSize(
     firstString(request?.size, requested?.size, meta?.size) ?? 'Unknown',
   )
@@ -160,7 +160,9 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
                   <PromptSection
                     label={`${developerInstruction.stage === 'enhancement'
                       ? 'Enhancer Instruction'
-                      : 'Developer Instruction'} (${firstString(developerInstruction.version) ?? 'unversioned'})`}
+                      : developerInstruction.stage === 'orchestration'
+                        ? 'Orchestrator Instruction'
+                        : 'Developer Instruction'} (${firstString(developerInstruction.version) ?? 'unversioned'})`}
                     text={developerInstruction.text}
                   />
                 )}
@@ -187,7 +189,7 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
                 <Param
                   label="Orchestrator"
                   value={isV3
-                    ? firstString(request?.orchestratorModel) ?? 'Not used (Faithful)'
+                    ? firstString(request?.orchestratorModel) ?? 'Not used (Direct)'
                     : firstString(requested?.orchestratorModel, requested?.model, meta.model) ?? 'Unknown'}
                 />
                 <Param label="Image Backend" value={imageBackend} />
