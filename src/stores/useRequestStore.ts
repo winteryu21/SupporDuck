@@ -4,7 +4,6 @@ import { apiSubmitGenerate, apiPollJobs, type GeneratedImage, type GenerateReque
 
 const MAX_CONCURRENT = 6
 const MAX_AUTO_RETRIES = 4
-const RETRY_DELAY_MS = 2000
 const POLL_INTERVAL_MS = 2000
 const SUBMIT_TIMEOUT_MS = 30_000
 
@@ -390,7 +389,8 @@ export const useRequestStore = create<RequestState>()(
         // to disk; references are only needed during the active request.
         // Cap at 200 items — older history is available via Gallery (file-based).
         requests: s.requests.slice(0, 200).map((r) => {
-          const { references: _refs, ...cleanParams } = r.params
+          const cleanParams = { ...r.params }
+          delete cleanParams.references
           return {
             ...r,
             images: r.images.map((img) => ({ ...img, image: '' })),

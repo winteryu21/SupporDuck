@@ -75,15 +75,13 @@ export function Gallery() {
     setGalleryView(entryToView(data[0]))
   }, [setGalleryView])
 
-  // Reload when workspace changes
+  // Reload when the workspace changes or a request completes.
   useEffect(() => {
-    void loadEntries().then(autoSelectLatest)
-  }, [loadEntries, autoSelectLatest])
-
-  // Reload when a request completes (new images to show)
-  useEffect(() => {
-    void loadEntries()
-  }, [completedCount, loadEntries])
+    const timer = window.setTimeout(() => {
+      void loadEntries().then(autoSelectLatest)
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [completedCount, loadEntries, autoSelectLatest])
 
   /** Determine which filename is currently "selected" for highlighting. */
   const selectedFilename = galleryView?.filename ?? null

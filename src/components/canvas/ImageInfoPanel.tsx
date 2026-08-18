@@ -25,16 +25,30 @@ function fmtNum(n: unknown): string {
  * for the currently viewed image.
  */
 export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
-  const [meta, setMeta] = useState<Record<string, unknown> | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const requestKey = `${workspaceId ?? '_scratchpad'}:${filename}`
+  const [loadState, setLoadState] = useState<{
+    key: string
+    meta: Record<string, unknown> | null
+    error: string | null
+  }>({ key: requestKey, meta: null, error: null })
 
   useEffect(() => {
-    setMeta(null)
-    setError(null)
+    let cancelled = false
     apiLoadImageMeta(workspaceId, filename)
-      .then(setMeta)
-      .catch((e) => setError(e.message))
-  }, [workspaceId, filename])
+      .then((meta) => {
+        if (!cancelled) setLoadState({ key: requestKey, meta, error: null })
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return
+        const message = error instanceof Error ? error.message : 'Failed to load image metadata'
+        setLoadState({ key: requestKey, meta: null, error: message })
+      })
+    return () => { cancelled = true }
+  }, [workspaceId, filename, requestKey])
+
+  const isCurrent = loadState.key === requestKey
+  const meta = isCurrent ? loadState.meta : null
+  const error = isCurrent ? loadState.error : null
 
   const usage = meta?.usage as Record<string, unknown> | null
 
@@ -62,7 +76,7 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
             />
 
             {/* Prompt (sent to API) */}
-            {meta.prompt !== meta.userPrompt && (
+            {typeof meta.prompt === 'string' && meta.prompt !== meta.userPrompt && (
               <PromptSection
                 label="Prompt (sent to API)"
                 text={(meta.prompt as string) || '—'}
@@ -70,7 +84,7 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
             )}
 
             {/* Revised Prompt */}
-            {meta.revisedPrompt && (
+            {typeof meta.revisedPrompt === 'string' && meta.revisedPrompt.length > 0 && (
               <PromptSection
                 label="Revised Prompt (by LLM)"
                 text={meta.revisedPrompt as string}
@@ -88,14 +102,14 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
                 <Param label="Format" value={meta.format as string} />
                 <Param label="Background" value={(meta.background as string) || 'auto'} />
                 <Param label="Moderation" value={meta.moderation as string} />
-                {meta.outputCompression != null && (
+                {typeof meta.outputCompression === 'number' && (
                   <Param label="Compression" value={`${meta.outputCompression}%`} />
                 )}
               </div>
             </div>
 
             {/* Usage */}
-            {usage && (
+            {usage !== null && (
               <div className={styles.section}>
                 <span className={styles.sectionLabel}>Usage</span>
                 <div className={styles.usageGrid}>
@@ -112,11 +126,11 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
               <div className={styles.paramsGrid}>
                 <Param label="Created" value={fmtDate(meta.createdAt)} />
                 <Param label="Filename" value={meta.filename as string} />
-                {meta.webSearchCalls != null && (
+                {typeof meta.webSearchCalls === 'number' && (
                   <Param label="Web Searches" value={String(meta.webSearchCalls)} />
                 )}
-                {meta.responseId && (
-                  <Param label="Response ID" value={(meta.responseId as string).slice(-12)} />
+                {typeof meta.responseId === 'string' && meta.responseId.length > 0 && (
+                  <Param label="Response ID" value={meta.responseId.slice(-12)} />
                 )}
               </div>
             </div>

@@ -45,7 +45,8 @@ export function GalleryPopup({ onClose }: { onClose: () => void }) {
   }, [activeId])
 
   useEffect(() => {
-    void loadEntries()
+    const timer = window.setTimeout(() => { void loadEntries() }, 0)
+    return () => window.clearTimeout(timer)
   }, [loadEntries])
 
   // ESC to close

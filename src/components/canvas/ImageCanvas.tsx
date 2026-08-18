@@ -1,19 +1,10 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { FolderOpen } from 'lucide-react'
-import { useRequestStore, type RequestItem, type GalleryView } from '../../stores/useRequestStore.ts'
+import { useRequestStore, type GalleryView } from '../../stores/useRequestStore.ts'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
-import { apiOpenImageFolder, getImageUrl, type GeneratedImage } from '../../api/client.ts'
+import { apiOpenImageFolder, getImageUrl } from '../../api/client.ts'
 import { ImageInfoPanel } from './ImageInfoPanel.tsx'
 import styles from './ImageCanvas.module.css'
-
-/**
- * Get the display URL for an image.
- * Always uses the static file URL — no base64.
- */
-function resolveImageSrc(img: GeneratedImage, workspaceId: string | null): string {
-  if (img.filename) return getImageUrl(workspaceId, img.filename)
-  return ''
-}
 
 /**
  * Format a timestamp for display.
@@ -190,140 +181,6 @@ function GalleryImageViewer({ view }: { view: GalleryView }) {
           onClose={() => setShowInfo(false)}
         />
       )}
-    </div>
-  )
-}
-
-/**
- * Image viewer with toolbar, navigation, and metadata bar.
- */
-function ImageViewer({
-  request,
-  imageIndex,
-  setImageIndex,
-  onDismiss,
-  onRetry,
-}: {
-  request: RequestItem
-  imageIndex: number
-  setImageIndex: (i: number) => void
-  onDismiss: () => void
-  onRetry: () => void
-}) {
-  const images = request.images
-  const total = images.length
-  // Clamp index to valid range
-  const idx = Math.min(imageIndex, total - 1)
-  const current = images[idx]
-  const src = resolveImageSrc(current, request.workspaceId)
-
-  const hasPrev = idx > 0
-  const hasNext = idx < total - 1
-  const viewportRef = useRef<HTMLDivElement>(null)
-
-  // Wheel navigation: scroll up/down → prev/next image (for n>1)
-  useEffect(() => {
-    const el = viewportRef.current
-    if (!el || total <= 1) return
-    const handler = (e: WheelEvent) => {
-      e.preventDefault()
-      const delta = e.deltaY > 0 ? 1 : -1
-      const newIdx = Math.max(0, Math.min(total - 1, idx + delta))
-      if (newIdx !== idx) setImageIndex(newIdx)
-    }
-    el.addEventListener('wheel', handler, { passive: false })
-    return () => el.removeEventListener('wheel', handler)
-  }, [total, idx, setImageIndex])
-
-  /** Download the current image. */
-  const handleDownload = () => {
-    if (!src) return
-    const a = document.createElement('a')
-    a.href = src
-    a.download = current.filename || `image_${idx + 1}.png`
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-  }
-
-  const params = request.params
-  const quality = (params.quality ?? 'auto')
-  const size = (params.size ?? 'auto')
-  const format = params.outputCompression !== undefined ? 'JPEG' : 'PNG'
-  const background = (params.background ?? 'auto')
-  const mode = modeLabel(params.mode)
-
-  return (
-    <div className={styles.canvas}>
-      {/* ── Top toolbar ── */}
-      <div className={styles.toolbar}>
-        <span className={styles.imageCounter}>
-          Image {idx + 1} of {total}
-        </span>
-        <div className={styles.toolbarActions}>
-          <button className={styles.toolbarBtn} onClick={handleDownload} title="Download">
-            ⬇
-          </button>
-          <button className={styles.toolbarBtn} onClick={onRetry} title="Regenerate">
-            ↻
-          </button>
-          <button className={`${styles.toolbarBtn} ${styles.toolbarBtnDanger}`} onClick={onDismiss} title="Delete">
-            🗑
-          </button>
-        </div>
-      </div>
-
-      {/* ── Image viewport with checkerboard ── */}
-      <div className={styles.viewport} ref={viewportRef}>
-        {hasPrev && (
-          <button
-            className={`${styles.navBtn} ${styles.navPrev}`}
-            onClick={() => setImageIndex(idx - 1)}
-            aria-label="Previous image"
-          >
-            ‹
-          </button>
-        )}
-
-        <div className={styles.imageWrapper}>
-          <img
-            key={`${request.id}_${idx}`}
-            src={src}
-            alt={current.revisedPrompt || request.prompt || 'Generated image'}
-            className={styles.generatedImage}
-          />
-        </div>
-
-        {hasNext && (
-          <button
-            className={`${styles.navBtn} ${styles.navNext}`}
-            onClick={() => setImageIndex(idx + 1)}
-            aria-label="Next image"
-          >
-            ›
-          </button>
-        )}
-      </div>
-
-      {/* ── Bottom info bar ── */}
-      <div className={styles.infoBar}>
-        <p className={styles.infoPrompt}>
-          {current.revisedPrompt || request.prompt}
-        </p>
-        <div className={styles.infoMeta}>
-          <MetaChip label="Quality" value={quality} />
-          <MetaSep />
-          <MetaChip label="Size" value={size} />
-          <MetaSep />
-          <MetaChip label="Format" value={format} />
-          <MetaSep />
-          <MetaChip label="Background" value={background} />
-          <MetaSep />
-          <MetaChip label="Mode" value={mode} />
-          <MetaSep />
-          <MetaChip label="Generated" value={formatDate(request.createdAt)} />
-        </div>
-      </div>
     </div>
   )
 }

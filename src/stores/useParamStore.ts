@@ -120,12 +120,23 @@ export const useParamStore = create<ParamState>()(
     }),
     {
       name: 'supporduck-params',
-      partialize: (state) => {
-        // Persist only data fields, not functions.
-        // Exclude references (base64 data too large for localStorage).
-        const { setParam: _s, resetAll: _r, references: _ref, ...data } = state
-        return data
-      },
+      // Persist only data fields. References contain base64 and are intentionally transient.
+      partialize: (state) => ({
+        quality: state.quality,
+        size: state.size,
+        customWidth: state.customWidth,
+        customHeight: state.customHeight,
+        format: state.format,
+        background: state.background,
+        moderation: state.moderation,
+        mode: state.mode,
+        model: state.model,
+        imageModel: state.imageModel,
+        n: state.n,
+        outputCompression: state.outputCompression,
+        useQualityGuide: state.useQualityGuide,
+        useStyleGuide: state.useStyleGuide,
+      }),
     },
   ),
 )
