@@ -22,6 +22,9 @@ const capabilities: CapabilitiesResponse = {
       orchestrated: 'oauth_responses',
     },
   },
+  tools: {
+    webSearch: { supportedModes: ['preserve', 'adaptive'] },
+  },
   image: {
     formats: ['png', 'jpeg', 'webp'],
     qualities: ['auto', 'low', 'medium', 'high'],
@@ -116,6 +119,9 @@ describe('durable job API', () => {
           direct: 'oauth_images',
           orchestrated: 'oauth_responses',
         },
+      },
+      tools: {
+        webSearch: { supportedModes: ['preserve', 'adaptive'] },
       },
     })
   })
@@ -273,6 +279,25 @@ describe('durable job API', () => {
     expect(unsupportedAdaptive.status).toBe(400)
     await expect(unsupportedAdaptive.json()).resolves.toMatchObject({
       code: 'UNSUPPORTED_ORCHESTRATOR_MODEL',
+    })
+
+    const directWithSearch = await fetch(`${baseUrl}/api/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: 'Prompt',
+        approvedPrompt: 'Prompt',
+        promptMode: 'direct',
+        moderation: 'provider_default',
+        useWebSearch: true,
+      }),
+    })
+    expect(directWithSearch.status).toBe(400)
+    await expect(directWithSearch.json()).resolves.toMatchObject({
+      code: 'VALIDATION_ERROR',
+      details: expect.arrayContaining([
+        expect.objectContaining({ path: 'useWebSearch' }),
+      ]),
     })
   })
 

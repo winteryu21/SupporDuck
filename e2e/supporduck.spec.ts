@@ -18,7 +18,7 @@ const image = {
 }
 
 const imageMetadata = {
-  schemaVersion: 4,
+  schemaVersion: 5,
   filename: image.filename,
   userPrompt: 'Original prompt from sidecar',
   prompt: 'Approved prompt sent verbatim',
@@ -44,7 +44,7 @@ const imageMetadata = {
   },
   developerInstruction: {
     text: 'Invoke image generation adaptively.',
-    version: 'adaptive-orchestrator-v1',
+    version: 'adaptive-orchestrator-v2',
     stage: 'orchestration',
   },
   request: {
@@ -57,6 +57,7 @@ const imageMetadata = {
     background: 'auto',
     moderation: 'low',
     referenceCount: 0,
+    useWebSearch: true,
   },
   providerOutput: {
     transport: 'oauth_responses_image_generation',
@@ -67,6 +68,8 @@ const imageMetadata = {
     format: 'png',
     usage: { input_tokens: 10, output_tokens: 20, total_tokens: 30 },
     moderationDetails: { filtered: false },
+    webSearchCalls: 1,
+    webSearchSources: [{ url: 'https://example.com/reference', title: 'Reference' }],
   },
   storedOutput: {
     filename: image.filename,
@@ -97,6 +100,7 @@ const runningJob = {
     workspaceId: null,
     useQualityGuide: false,
     useStyleGuide: false,
+    useWebSearch: false,
     referenceCount: 0,
     pipelineVersion: 'oauth-prompt-modes-v1',
   },
@@ -195,6 +199,9 @@ async function mockRuntime(page: Page, options: MockRuntimeOptions = {}): Promis
         directModel: 'gpt-image-2',
         transports: { direct: 'oauth_images', orchestrated: 'oauth_responses' },
       },
+      tools: {
+        webSearch: { supportedModes: ['preserve', 'adaptive'] },
+      },
       image: {
         formats: ['png', 'jpeg', 'webp'],
         qualities: ['auto', 'low', 'medium', 'high'],
@@ -287,6 +294,12 @@ test('shows server-owned item progress without viewport overflow', async ({ page
   await expect(page.getByText('Provider Image Model').locator('..')).toContainText('Not reported')
   await expect(page.getByText('Provider Actual Size').locator('..')).toContainText('1024×1536')
   await expect(page.getByText('Requested Size').locator('..')).toContainText('1024×1232')
+  await expect(page.getByText('Web Search', { exact: true }).locator('..')).toContainText('Allowed')
+  await expect(page.getByText('Search Calls', { exact: true }).locator('..')).toContainText('1')
+  await expect(page.getByRole('link', { name: 'Reference' })).toHaveAttribute(
+    'href',
+    'https://example.com/reference',
+  )
   await page.screenshot({ path: testInfo.outputPath('image-provenance.png'), fullPage: true })
 })
 
@@ -317,6 +330,39 @@ test('queues an exact Preserve prompt', async ({ page }, testInfo) => {
     enhancedPrompt: null,
     promptMode: 'preserve',
     moderation: 'low',
+    useWebSearch: false,
+  })
+})
+
+test('offers Web Search only in Responses modes and queues the choice', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop-1280x720', 'One viewport covers tool compatibility')
+  let submitted: Record<string, unknown> | null = null
+  await mockRuntime(page, { onGenerate: (body) => { submitted = body } })
+  await page.goto('/')
+
+  await page.getByRole('button', { name: /Parameters/ }).click()
+  const webSearch = page.getByLabel('Web Search')
+  await expect(webSearch).toBeEnabled()
+  await webSearch.check()
+
+  await page.getByRole('button', { name: 'Direct', exact: true }).click()
+  await expect(webSearch).toBeDisabled()
+  await expect(webSearch).not.toBeChecked()
+
+  await page.getByRole('button', { name: 'Adaptive', exact: true }).click()
+  await expect(webSearch).toBeEnabled()
+  await expect(webSearch).toBeChecked()
+
+  await page.reload()
+  await page.getByRole('button', { name: /Parameters/ }).click()
+  await expect(page.getByLabel('Web Search')).toBeChecked()
+  await page.getByPlaceholder('Describe the image you want to generate...').fill('A current city skyline')
+  await page.getByRole('button', { name: 'Generate', exact: true }).click()
+
+  await expect.poll(() => submitted).not.toBeNull()
+  expect(submitted).toMatchObject({
+    promptMode: 'adaptive',
+    useWebSearch: true,
   })
 })
 
@@ -342,6 +388,7 @@ test('queues Adaptive generation without a separate enhancement request', async 
     orchestratorModel: 'gpt-5.6-sol',
     moderation: 'low',
     useQualityGuide: true,
+    useWebSearch: false,
   })
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath('adaptive-mode.png'), fullPage: true })
@@ -367,6 +414,7 @@ test('queues Direct with provider-controlled moderation and no orchestrator', as
     approvedPrompt: 'Direct image prompt',
     enhancedPrompt: null,
     moderation: 'provider_default',
+    useWebSearch: false,
   })
 })
 

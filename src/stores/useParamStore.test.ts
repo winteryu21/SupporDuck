@@ -42,7 +42,22 @@ describe('parameter persistence migration', () => {
       promptMode: 'preserve',
       orchestratorModel: 'gpt-5.6-terra',
       moderation: 'low',
+      useWebSearch: false,
     })
+  })
+
+  it('persists Web Search preference while Direct temporarily disables it', () => {
+    expect(migratePersistedParams({
+      promptMode: 'preserve',
+      useWebSearch: true,
+    }).useWebSearch).toBe(true)
+
+    useParamStore.setState({ promptMode: 'preserve', useWebSearch: true })
+    useParamStore.getState().setPromptMode('direct')
+    useParamStore.getState().setPromptMode('adaptive')
+
+    expect(useParamStore.getState().useWebSearch).toBe(true)
+    useParamStore.getState().resetAll()
   })
 
   it('maps the retired Faithful and Assisted modes without losing intent', () => {

@@ -190,6 +190,24 @@
   gap: var(--space-2);
 }
 
+.sourceList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding-left: var(--space-5);
+  font-size: var(--text-sm);
+}
+
+.sourceList a {
+  color: var(--accent-solid);
+  overflow-wrap: anywhere;
+}
+
+.sourceList a:hover {
+  text-decoration: underline;
+}
+
 /* ── Loading / Error ── */
 .loading {
   display: flex;

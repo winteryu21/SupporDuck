@@ -23,6 +23,7 @@ export function ParamPanel() {
   const params = useParamStore()
   const { setParam, setPromptMode } = params
   const settings = useRuntimeStore((state) => state.settings)
+  const capabilities = useRuntimeStore((state) => state.capabilities)
   const settingsSaving = useRuntimeStore((state) => state.settingsSaving)
   const updateMaxConcurrent = useRuntimeStore((state) => state.updateMaxConcurrent)
   const [settingsError, setSettingsError] = useState<string | null>(null)
@@ -43,6 +44,9 @@ export function ParamPanel() {
   }
 
   const showCompression = params.format === 'webp' || params.format === 'jpeg'
+  const webSearchSupported = params.promptMode !== 'direct' && (
+    capabilities?.tools.webSearch.supportedModes.includes(params.promptMode) ?? true
+  )
   return (
     <div className={styles.grid}>
       {/* Quality */}
@@ -301,6 +305,26 @@ export function ParamPanel() {
           </label>
         </div>
       )}
+
+      <div className={`${styles.field} ${styles.fieldFull}`}>
+        <span className={styles.label}>Tools</span>
+        <label
+          className={`${styles.checkRow} ${webSearchSupported ? '' : styles.checkRowDisabled}`}
+          title={webSearchSupported
+            ? 'Allow optional web grounding before image generation'
+            : 'Web Search requires Preserve or Adaptive mode'}
+        >
+          <input
+            type="checkbox"
+            aria-label="Web Search"
+            checked={webSearchSupported && params.useWebSearch}
+            disabled={!webSearchSupported}
+            onChange={(event) => setParam('useWebSearch', event.target.checked)}
+          />
+          <span>Web Search</span>
+          {!webSearchSupported && <span className={styles.checkMeta}>Responses only</span>}
+        </label>
+      </div>
 
       {/* Reset */}
       <div className={`${styles.field} ${styles.fieldFull}`}>

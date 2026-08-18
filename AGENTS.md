@@ -117,7 +117,7 @@ responsive layouts. Required verification commands are `npm run lint`,
 ## Key Architecture Decisions
 
 ### Prompt Pipeline
-Schema-v4 keeps `original`, legacy-compatible `enhanced`, `approved`, `sent`, and
+Schema-v5 keeps `original`, legacy-compatible `enhanced`, `approved`, `sent`, and
 provider-reported `revised` fields. New jobs always store `enhanced = null` and
 `approved === original`; the app never performs a separate hidden rewrite.
 
@@ -128,10 +128,14 @@ provider-reported `revised` fields. New jobs always store `enhanced = null` and
 - `Adaptive` uses the same integrated Responses call but allows the selected
   orchestrator to interpret or enrich the prompt. Quality/style guides apply
   only here.
+- Optional Web Search is available in Preserve and Adaptive. The orchestrator
+  decides whether to call it before the required image generation; the request,
+  actual call count, and returned sources are recorded separately. Direct does
+  not support Web Search.
 
-Responses generation does not add web search or select an image model locally.
-The exact user input, developer instruction, provider revision, transport, and
-moderation mode are recorded independently.
+Responses generation does not select an image model locally. The exact user
+input, developer instruction, provider revision, transport, moderation mode,
+and search provenance are recorded independently.
 
 ### Request Queue (`job-repository.ts`, `job-runner.ts`)
 - Jobs and per-image items persist in `~/.supporduck/supporduck.sqlite`.

@@ -153,6 +153,7 @@ function parseRequest(raw: string): NormalizedGenerateRequest {
     requestId: typeof value.requestId === 'string' ? value.requestId : undefined,
     useQualityGuide: promptMode === 'adaptive' && value.useQualityGuide === true,
     useStyleGuide: promptMode === 'adaptive' && value.useStyleGuide === true,
+    useWebSearch: promptMode !== 'direct' && value.useWebSearch === true,
     pipelineVersion: PIPELINE_VERSION,
   })
 }

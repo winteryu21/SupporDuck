@@ -173,6 +173,7 @@ function toLegacyPayload(value: unknown): LegacyJobPayload | null {
       requestId: legacy.id,
       useQualityGuide: params.mode !== 'direct' && params.useQualityGuide === true,
       useStyleGuide: params.mode !== 'direct' && params.useStyleGuide === true,
+      useWebSearch: false,
     },
     status: terminalStatus,
     images,

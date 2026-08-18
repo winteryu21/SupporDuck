@@ -16,6 +16,11 @@ export type JobStatus = z.infer<typeof jobStatusSchema>
 export const IMAGE_FORMATS = ['png', 'jpeg', 'webp'] as const
 export type ImageFormat = (typeof IMAGE_FORMATS)[number]
 
+export type WebSearchSource = {
+  url: string
+  title: string | null
+}
+
 export const PROMPT_MODES = ['direct', 'preserve', 'adaptive'] as const
 export type PromptMode = (typeof PROMPT_MODES)[number]
 
@@ -95,6 +100,7 @@ export const generateRequestSchema = z.object({
   requestId: safeIdSchema.optional(),
   useQualityGuide: z.boolean().default(false),
   useStyleGuide: z.boolean().default(false),
+  useWebSearch: z.boolean().default(false),
   pipelineVersion: z.literal(PIPELINE_VERSION).default(PIPELINE_VERSION),
 }).transform((request) => ({
   ...request,
@@ -135,6 +141,13 @@ export const generateRequestSchema = z.object({
       code: 'custom',
       path: ['useQualityGuide'],
       message: 'Enhancement guides are only supported in Adaptive mode',
+    })
+  }
+  if (request.promptMode === 'direct' && request.useWebSearch) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['useWebSearch'],
+      message: 'Web Search is only supported in Preserve and Adaptive modes',
     })
   }
   if (request.format === 'png' && request.encodingQuality !== undefined) {
@@ -232,6 +245,11 @@ export type CapabilitiesResponse = {
       orchestrated: 'oauth_responses'
     }
   }
+  tools: {
+    webSearch: {
+      supportedModes: Array<Exclude<PromptMode, 'direct'>>
+    }
+  }
   image: {
     formats: ImageFormat[]
     qualities: Array<'auto' | 'low' | 'medium' | 'high'>
@@ -297,5 +315,6 @@ export type ErrorResponse = {
     n: number
     useQualityGuide: boolean
     useStyleGuide: boolean
+    useWebSearch: boolean
   }
 }

@@ -4,7 +4,7 @@ import { randomBytes } from 'crypto'
 import { basename, join } from 'path'
 import { homedir } from 'os'
 import sharp from 'sharp'
-import type { ImageFormat, PromptMode } from '../shared/contracts.ts'
+import type { ImageFormat, PromptMode, WebSearchSource } from '../shared/contracts.ts'
 
 const BASE_DIR = join(homedir(), '.supporduck', 'generated')
 const THUMB_SIZE = 256
@@ -20,7 +20,7 @@ function getWorkspaceDir(workspaceId: string | null): string {
 }
 
 export type ImageMeta = {
-  schemaVersion?: 2 | 3 | 4
+  schemaVersion?: 2 | 3 | 4 | 5
   filename: string
   prompt: string
   userPrompt: string
@@ -77,6 +77,7 @@ export type ImageMeta = {
     background: string
     moderation: string
     referenceCount: number
+    useWebSearch?: boolean
   }
   providerOutput?: {
     transport: 'oauth_responses_image_generation' | 'oauth_images_generation' | 'oauth_images_edit'
@@ -87,6 +88,8 @@ export type ImageMeta = {
     format: ImageFormat | null
     usage: Record<string, unknown> | null
     moderationDetails: Record<string, unknown> | null
+    webSearchCalls?: number
+    webSearchSources?: WebSearchSource[]
   }
   storedOutput?: {
     filename: string
@@ -121,6 +124,9 @@ export type SaveImageOpts = {
   workspaceId: string | null
   usage: Record<string, unknown> | null
   responseId: string | null
+  useWebSearch: boolean
+  webSearchCalls: number
+  webSearchSources: WebSearchSource[]
 }
 
 function normalizeFormat(format: string | undefined): ImageFormat | null {
@@ -230,7 +236,7 @@ function queueLegacyMetadataEnrichment(
   metaPath: string,
   meta: ImageMeta,
 ): void {
-  if (meta.schemaVersion === 3 || meta.schemaVersion === 4) return
+  if (meta.schemaVersion === 3 || meta.schemaVersion === 4 || meta.schemaVersion === 5) return
   if (
     meta.schemaVersion === 2 &&
     meta.requested &&
@@ -321,7 +327,7 @@ export function buildImageMetadata(
 ): ImageMeta {
   const compatibilityModel = opts.orchestratorModel ?? opts.requestedImageModel
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     filename,
     prompt: opts.sentPrompt,
     userPrompt: opts.originalPrompt,
@@ -341,7 +347,7 @@ export function buildImageMetadata(
     workspaceId: opts.workspaceId,
     createdAt: Date.now(),
     usage: opts.usage,
-    webSearchCalls: 0,
+    webSearchCalls: opts.webSearchCalls,
     responseId: opts.responseId,
     requested: {
       size: opts.size,
@@ -384,6 +390,7 @@ export function buildImageMetadata(
       background: opts.background ?? 'auto',
       moderation: opts.moderation,
       referenceCount: opts.referenceCount,
+      useWebSearch: opts.useWebSearch,
     },
     providerOutput: {
       transport: opts.transport,
@@ -394,6 +401,8 @@ export function buildImageMetadata(
       format: prepared.provider.format,
       usage: opts.usage,
       moderationDetails: opts.moderationDetails,
+      webSearchCalls: opts.webSearchCalls,
+      webSearchSources: opts.webSearchSources,
     },
     storedOutput: {
       filename,

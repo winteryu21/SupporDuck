@@ -16,6 +16,7 @@ export class GenerationService {
           mode: item.request.promptMode,
           useQualityGuide: item.request.useQualityGuide,
           useStyleGuide: item.request.useStyleGuide,
+          useWebSearch: item.request.useWebSearch,
         })
       : null
     const saved = await saveGeneratedImage(result.b64, {
@@ -44,6 +45,9 @@ export class GenerationService {
       workspaceId: item.request.workspaceId,
       usage: result.usage,
       responseId: result.responseId,
+      useWebSearch: item.request.useWebSearch,
+      webSearchCalls: result.webSearchCalls,
+      webSearchSources: result.webSearchSources,
     })
 
     return {

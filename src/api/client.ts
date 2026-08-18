@@ -173,7 +173,7 @@ export function apiImportLegacyJobs(jobs: LegacyJobPayload[]): Promise<{ importe
 }
 
 export type HistoryEntry = {
-  schemaVersion?: 2 | 3 | 4
+  schemaVersion?: 2 | 3 | 4 | 5
   filename: string
   prompt: string
   userPrompt: string
@@ -226,6 +226,7 @@ export type HistoryEntry = {
     background: string
     moderation: string
     referenceCount: number
+    useWebSearch?: boolean
   }
   providerOutput?: {
     transport: 'oauth_responses_image_generation' | 'oauth_images_generation' | 'oauth_images_edit'
@@ -236,6 +237,11 @@ export type HistoryEntry = {
     format: ImageFormat | null
     usage: Record<string, unknown> | null
     moderationDetails: Record<string, unknown> | null
+    webSearchCalls?: number
+    webSearchSources?: Array<{
+      url: string
+      title: string | null
+    }>
   }
   storedOutput?: {
     filename: string

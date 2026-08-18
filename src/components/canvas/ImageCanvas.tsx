@@ -44,6 +44,7 @@ function jobParams(job: RequestItem): GenerateParams {
     n: job.request.n,
     useQualityGuide: job.request.useQualityGuide,
     useStyleGuide: job.request.useStyleGuide,
+    useWebSearch: job.request.useWebSearch,
   }
 }
 

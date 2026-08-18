@@ -48,6 +48,7 @@ export function entryToGalleryView(entry: HistoryEntry): GalleryView {
       moderation: promptMode === 'direct'
         ? 'provider_default'
         : storedModeration === 'auto' ? 'auto' : 'low',
+      useWebSearch: promptMode !== 'direct' && request?.useWebSearch === true,
       encodingQuality: request?.encodingQuality ?? entry.outputCompression ?? undefined,
     },
     requestedSize: request?.size ?? entry.requested?.size ?? entry.size,

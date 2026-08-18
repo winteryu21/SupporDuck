@@ -166,6 +166,34 @@ describe('integrated OAuth Responses generation', () => {
     expect(messages[0].content).toContain('Style handling')
   })
 
+  it.each(['preserve', 'adaptive'] as const)(
+    'adds optional Web Search grounding in %s mode',
+    (promptMode) => {
+      const input = request({ promptMode, useWebSearch: true })
+      const payload = buildResponsesImagePayload(input)
+      const messages = payload.input as Array<{ role: string; content: string }>
+
+      expect(payload.tools).toEqual([
+        { type: 'web_search' },
+        {
+          type: 'image_generation',
+          quality: 'low',
+          size: '1024x1232',
+          moderation: 'low',
+          background: 'opaque',
+        },
+      ])
+      expect(payload.include).toEqual(['web_search_call.action.sources'])
+      expect(payload.tool_choice).toBe('required')
+      expect(messages[0].content).toContain('Web search is available as an optional grounding step')
+      expect(messages[1]).toEqual({ role: 'user', content: input.prompt })
+    },
+  )
+
+  it('rejects Web Search in Direct mode at the request boundary', () => {
+    expect(() => directRequest({ useWebSearch: true })).toThrowError(/Web Search is only supported/)
+  })
+
   it('includes MIME-checked references in the same Responses request', () => {
     const payload = buildResponsesImagePayload(request({ references: [onePixelPng] }))
     const messages = payload.input as Array<{ role: string; content: unknown }>
@@ -209,7 +237,36 @@ describe('integrated OAuth Responses generation', () => {
       imageModel: null,
       moderationDetails: { filtered: false },
       transport: 'oauth_responses_image_generation',
+      webSearchCalls: 0,
+      webSearchSources: [],
     })
+  })
+
+  it('records actual Web Search calls and valid unique sources', () => {
+    const result = parseResponsesImageResponse({
+      id: 'resp_search',
+      output: [
+        {
+          type: 'web_search_call',
+          action: {
+            type: 'search',
+            sources: [
+              { url: 'https://example.com/reference', title: 'Reference' },
+              { url: 'https://example.com/reference', title: 'Duplicate' },
+              { url: 'javascript:alert(1)', title: 'Unsafe' },
+            ],
+          },
+        },
+        { type: 'web_search_call', action: { type: 'open_page' } },
+        { type: 'image_generation_call', result: onePixelPng },
+      ],
+    }, request({ useWebSearch: true }))
+
+    expect(result.webSearchCalls).toBe(2)
+    expect(result.webSearchSources).toEqual([{
+      url: 'https://example.com/reference',
+      title: 'Reference',
+    }])
   })
 
   it('classifies an explicit refusal and an empty tool result as terminal', () => {

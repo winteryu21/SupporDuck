@@ -75,6 +75,8 @@ export type ParamState = {
   /** Adaptive orchestration add-ons toggled by the user. */
   useQualityGuide: boolean
   useStyleGuide: boolean
+  /** Optional Responses web grounding for Preserve and Adaptive modes. */
+  useWebSearch: boolean
 
   setParam: <K extends keyof Omit<ParamState, 'setParam' | 'setPromptMode' | 'resetAll'>>(
     key: K,
@@ -99,6 +101,7 @@ const DEFAULTS: Omit<ParamState, 'setParam' | 'setPromptMode' | 'resetAll'> = {
   references: [],
   useQualityGuide: false,
   useStyleGuide: false,
+  useWebSearch: false,
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -150,6 +153,7 @@ export function migratePersistedParams(
     references: [],
     useQualityGuide: resolvedPromptMode === 'adaptive' && value.useQualityGuide === true,
     useStyleGuide: resolvedPromptMode === 'adaptive' && value.useStyleGuide === true,
+    useWebSearch: value.useWebSearch === true,
   }
 }
 
@@ -170,7 +174,7 @@ export const useParamStore = create<ParamState>()(
     }),
     {
       name: 'supporduck-params',
-      version: 5,
+      version: 6,
       migrate: (persisted) => migratePersistedParams(persisted),
       partialize: (state) => ({
         quality: state.quality,
@@ -186,6 +190,7 @@ export const useParamStore = create<ParamState>()(
         encodingQuality: state.encodingQuality,
         useQualityGuide: state.useQualityGuide,
         useStyleGuide: state.useStyleGuide,
+        useWebSearch: state.useWebSearch,
       }),
     },
   ),

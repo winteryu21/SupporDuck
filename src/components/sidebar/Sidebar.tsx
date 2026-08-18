@@ -213,6 +213,7 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
       params.setParam('encodingQuality', restored.encodingQuality ?? 90)
       params.setParam('useQualityGuide', restored.useQualityGuide)
       params.setParam('useStyleGuide', restored.useStyleGuide)
+      params.setParam('useWebSearch', restored.useWebSearch)
       if (sizeOption) {
         params.setParam('size', restored.size)
       } else if (customSize) {
@@ -247,6 +248,9 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
         orchestratorModel: params.orchestratorModel,
         useQualityGuide: params.useQualityGuide,
         useStyleGuide: params.useStyleGuide,
+        useWebSearch: params.promptMode !== 'direct' && (
+          capabilities?.tools.webSearch.supportedModes.includes(params.promptMode) ?? true
+        ) && params.useWebSearch,
         promptMode: params.promptMode,
         approvedPrompt: prompt,
         enhancedPrompt: null,
@@ -254,7 +258,7 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
     } finally {
       setSubmitting(false)
     }
-  }, [addRequest, prompt, resolvedSize, submitting, validationError, workspaceId])
+  }, [addRequest, capabilities, prompt, resolvedSize, submitting, validationError, workspaceId])
 
   return (
     <div className={styles.promptPanel}>

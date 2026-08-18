@@ -2,7 +2,7 @@ import { DEFAULT_IMAGE_MODEL, OAUTH_PROXY_URL } from './constants.ts'
 import { buildOrchestratorPrompt } from './prompts.ts'
 import { ensureOAuthReady } from './oauth-proxy.ts'
 import { requestWithOAuth } from './oauth-transport.ts'
-import type { NormalizedGenerateRequest } from '../shared/contracts.ts'
+import type { NormalizedGenerateRequest, WebSearchSource } from '../shared/contracts.ts'
 
 const UPSTREAM_TIMEOUT_MS = 4 * 60 * 1000
 
@@ -31,6 +31,13 @@ type ResponseOutput = {
   revised_prompt?: string
   moderation_details?: ModerationDetails
   content?: ResponseContent[]
+  action?: {
+    type?: string
+    sources?: Array<{
+      url?: string
+      title?: string
+    }>
+  }
 }
 
 export type ResponsesApiResponse = ErrorPayload & {
@@ -71,6 +78,8 @@ export type ProviderImageResult = {
   imageModel: string | null
   moderationDetails: ModerationDetails | null
   transport: ImageTransport
+  webSearchCalls: number
+  webSearchSources: WebSearchSource[]
 }
 
 export class ProviderError extends Error {
@@ -239,6 +248,16 @@ export function buildResponsesImagePayload(
     throw new Error('Direct mode does not use the Responses image tool')
   }
 
+  const tools: Array<Record<string, unknown>> = []
+  if (request.useWebSearch) tools.push({ type: 'web_search' })
+  tools.push({
+    type: 'image_generation',
+    quality: request.quality,
+    size: request.size,
+    moderation: request.moderation,
+    ...(request.background === 'auto' ? {} : { background: request.background }),
+  })
+
   return {
     model: request.orchestratorModel,
     input: [
@@ -248,20 +267,43 @@ export function buildResponsesImagePayload(
           mode: request.promptMode,
           useQualityGuide: request.useQualityGuide,
           useStyleGuide: request.useStyleGuide,
+          useWebSearch: request.useWebSearch,
         }),
       },
       { role: 'user', content: buildResponsesUserContent(request) },
     ],
-    tools: [{
-      type: 'image_generation',
-      quality: request.quality,
-      size: request.size,
-      moderation: request.moderation,
-      ...(request.background === 'auto' ? {} : { background: request.background }),
-    }],
+    tools,
     tool_choice: 'required',
+    ...(request.useWebSearch
+      ? { include: ['web_search_call.action.sources'] }
+      : {}),
     stream: false,
   }
+}
+
+function extractWebSearchSources(output: ResponseOutput[]): WebSearchSource[] {
+  const sources = new Map<string, WebSearchSource>()
+  for (const item of output) {
+    if (item.type !== 'web_search_call') continue
+    for (const source of item.action?.sources ?? []) {
+      if (typeof source.url !== 'string') continue
+      try {
+        const url = new URL(source.url)
+        if (url.protocol !== 'http:' && url.protocol !== 'https:') continue
+        if (!sources.has(url.href)) {
+          sources.set(url.href, {
+            url: url.href,
+            title: typeof source.title === 'string' && source.title.trim()
+              ? source.title.trim()
+              : null,
+          })
+        }
+      } catch {
+        // Ignore malformed provider source URLs.
+      }
+    }
+  }
+  return [...sources.values()]
 }
 
 function responseErrorStatus(code: string | undefined): number {
@@ -289,6 +331,8 @@ export function parseResponsesImageResponse(
   const image = (body.output ?? []).find((item) => (
     item.type === 'image_generation_call' && typeof item.result === 'string' && item.result.length > 0
   ))
+  const webSearchCalls = (body.output ?? []).filter((item) => item.type === 'web_search_call').length
+  const webSearchSources = extractWebSearchSources(body.output ?? [])
   if (!image?.result) {
     const refusal = extractRefusal(body)
     if (refusal) throw new ProviderError(refusal, 422, 'safety_refusal', null)
@@ -311,6 +355,8 @@ export function parseResponsesImageResponse(
     imageModel: null,
     moderationDetails: image.moderation_details ?? body.moderation_details ?? null,
     transport: 'oauth_responses_image_generation',
+    webSearchCalls,
+    webSearchSources,
   }
 }
 
@@ -376,6 +422,8 @@ export function parseImageGenerationResponse(
     imageModel: body.model ?? null,
     moderationDetails: image.moderation_details ?? body.moderation_details ?? null,
     transport,
+    webSearchCalls: 0,
+    webSearchSources: [],
   }
 }
 

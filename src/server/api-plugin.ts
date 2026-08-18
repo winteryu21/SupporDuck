@@ -210,6 +210,11 @@ export function buildCapabilities(reported: string[]): CapabilitiesResponse {
         orchestrated: 'oauth_responses',
       },
     },
+    tools: {
+      webSearch: {
+        supportedModes: ['preserve', 'adaptive'],
+      },
+    },
     image: {
       formats: [...IMAGE_FORMATS],
       qualities: ['auto', 'low', 'medium', 'high'],
@@ -429,6 +434,7 @@ export async function handleApiRoute(
           n: request.n,
           useQualityGuide: request.useQualityGuide,
           useStyleGuide: request.useStyleGuide,
+          useWebSearch: request.useWebSearch,
         },
       } satisfies ErrorResponse)
       return true

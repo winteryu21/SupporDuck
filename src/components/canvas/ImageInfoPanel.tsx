@@ -51,6 +51,26 @@ function fmtRequestedSize(value: string): string {
   return value === 'auto' ? 'Auto' : value.replace('x', '×')
 }
 
+function webSearchSources(value: unknown): Array<{ url: string; title: string | null }> {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((candidate) => {
+    const source = asRecord(candidate)
+    if (typeof source?.url !== 'string') return []
+    try {
+      const url = new URL(source.url)
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') return []
+      return [{
+        url: url.href,
+        title: typeof source.title === 'string' && source.title.trim()
+          ? source.title.trim()
+          : null,
+      }]
+    } catch {
+      return []
+    }
+  })
+}
+
 /**
  * Slide-out panel showing the full JSON sidecar metadata
  * for the currently viewed image.
@@ -90,7 +110,9 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
   const actual = asRecord(meta?.actual)
   const usage = asRecord(providerOutput?.usage) ?? asRecord(meta?.usage)
   const moderationDetails = asRecord(providerOutput?.moderationDetails)
-  const isV3 = (meta?.schemaVersion === 3 || meta?.schemaVersion === 4) && provenance !== null
+  const isV3 = (
+    meta?.schemaVersion === 3 || meta?.schemaVersion === 4 || meta?.schemaVersion === 5
+  ) && provenance !== null
   const requestedSize = fmtRequestedSize(
     firstString(request?.size, requested?.size, meta?.size) ?? 'Unknown',
   )
@@ -108,6 +130,9 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
     ? meta.warningCodes.filter((warning): warning is string => typeof warning === 'string')
     : []
   const moderation = firstString(request?.moderation, meta?.moderation)
+  const searchAllowed = request?.useWebSearch === true
+  const searchCalls = firstNumber(providerOutput?.webSearchCalls, meta?.webSearchCalls) ?? 0
+  const searchSources = webSearchSources(providerOutput?.webSearchSources)
   const providerTransport = firstString(providerOutput?.transport)
   const imageBackend = providerTransport?.startsWith('oauth_images_')
     ? 'OAuth Images API'
@@ -228,6 +253,10 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
                 {typeof request?.referenceCount === 'number' && (
                   <Param label="Reference Images" value={String(request.referenceCount)} />
                 )}
+                {typeof request?.useWebSearch === 'boolean' && (
+                  <Param label="Web Search" value={searchAllowed ? 'Allowed' : 'Off'} />
+                )}
+                {searchAllowed && <Param label="Search Calls" value={String(searchCalls)} />}
               </div>
               {warnings.includes('OUTPUT_SIZE_MISMATCH') && (
                 <p className={styles.warning} role="status">
@@ -251,6 +280,21 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
                   <Param label="Output" value={fmtNum(usage.output_tokens)} />
                   <Param label="Total" value={fmtNum(usage.total_tokens)} />
                 </div>
+              </div>
+            )}
+
+            {searchSources.length > 0 && (
+              <div className={styles.section}>
+                <span className={styles.sectionLabel}>Web Sources</span>
+                <ul className={styles.sourceList}>
+                  {searchSources.map((source) => (
+                    <li key={source.url}>
+                      <a href={source.url} target="_blank" rel="noreferrer">
+                        {source.title ?? new URL(source.url).hostname}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
 

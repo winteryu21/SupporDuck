@@ -26,7 +26,7 @@ const saveOptions: SaveImageOpts = {
   revisedPrompt: 'Provider revised prompt',
   promptMode: 'adaptive',
   developerPrompt: 'Orchestrate adaptively',
-  developerPromptVersion: 'adaptive-orchestrator-v1',
+  developerPromptVersion: 'adaptive-orchestrator-v2',
   quality: 'low',
   size: '1024x1232',
   format: 'webp',
@@ -42,6 +42,9 @@ const saveOptions: SaveImageOpts = {
   workspaceId: null,
   usage: { total_tokens: 42 },
   responseId: 'resp_test',
+  useWebSearch: true,
+  webSearchCalls: 1,
+  webSearchSources: [{ url: 'https://example.com/reference', title: 'Reference' }],
 }
 
 describe('inspectImageOutput', () => {
@@ -109,13 +112,13 @@ describe('prepareImageForStorage', () => {
 })
 
 describe('buildImageMetadata', () => {
-  it('separates prompt, request, provider, and stored provenance in schema v4', async () => {
+  it('separates prompt, request, provider, search, and stored provenance in schema v5', async () => {
     const providerPng = await makePng(1024, 1536)
     const prepared = await prepareImageForStorage(providerPng, '1024x1232', 'webp', 81)
     const metadata = buildImageMetadata('generated.webp', saveOptions, prepared)
 
     expect(metadata).toMatchObject({
-      schemaVersion: 4,
+      schemaVersion: 5,
       promptProvenance: {
         original: '  Original prompt  ',
         enhanced: null,
@@ -126,7 +129,7 @@ describe('buildImageMetadata', () => {
       },
       developerInstruction: {
         text: 'Orchestrate adaptively',
-        version: 'adaptive-orchestrator-v1',
+        version: 'adaptive-orchestrator-v2',
         stage: 'orchestration',
       },
       request: {
@@ -136,6 +139,7 @@ describe('buildImageMetadata', () => {
         size: '1024x1232',
         format: 'webp',
         referenceCount: 2,
+        useWebSearch: true,
       },
       providerOutput: {
         transport: 'oauth_responses_image_generation',
@@ -145,6 +149,8 @@ describe('buildImageMetadata', () => {
         height: 1536,
         format: 'png',
         moderationDetails: { filtered: false },
+        webSearchCalls: 1,
+        webSearchSources: [{ url: 'https://example.com/reference', title: 'Reference' }],
       },
       storedOutput: {
         filename: 'generated.webp',
@@ -154,6 +160,7 @@ describe('buildImageMetadata', () => {
         encodingQuality: 81,
       },
       warningCodes: ['OUTPUT_SIZE_MISMATCH'],
+      webSearchCalls: 1,
     })
   })
 })

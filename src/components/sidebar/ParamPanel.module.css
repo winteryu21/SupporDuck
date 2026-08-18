@@ -285,3 +285,18 @@
   height: 14px;
   cursor: pointer;
 }
+
+.checkRowDisabled {
+  color: var(--text-tertiary);
+  cursor: default;
+}
+
+.checkRowDisabled input[type="checkbox"] {
+  cursor: default;
+}
+
+.checkMeta {
+  margin-left: auto;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
