@@ -9,6 +9,7 @@ import type {
   HealthResponse,
   ImageFormat,
   JobsResponse,
+  PromptMode,
 } from '../shared/contracts.ts'
 
 export type {
@@ -168,7 +169,7 @@ export function apiImportLegacyJobs(jobs: LegacyJobPayload[]): Promise<{ importe
 }
 
 export type HistoryEntry = {
-  schemaVersion?: 2
+  schemaVersion?: 2 | 3
   filename: string
   prompt: string
   userPrompt: string
@@ -181,14 +182,15 @@ export type HistoryEntry = {
   outputCompression: number | null
   moderation: string
   model: string
-  imageModel?: string
+  imageModel?: string | null
   workspaceId: string | null
   createdAt: number
   requested?: {
     size: string
     format: ImageFormat
     model: string
-    imageModel: string
+    imageModel?: string | null
+    orchestratorModel?: string
   }
   actual?: {
     width: number | null
@@ -197,6 +199,45 @@ export type HistoryEntry = {
     model: string | null
   }
   warningCodes?: string[]
+  promptProvenance?: {
+    original: string
+    enhanced: string | null
+    approved: string
+    sent: string
+    revised: string | null
+    mode: PromptMode
+  }
+  developerInstruction?: {
+    text: string
+    version: string
+  }
+  request?: {
+    orchestratorModel: string
+    quality: string
+    size: string
+    format: ImageFormat
+    encodingQuality: number | null
+    background: string
+    moderation: string
+    referenceCount: number
+  }
+  providerOutput?: {
+    transport: 'oauth_responses_image_generation'
+    responseId: string | null
+    imageModel: string | null
+    width: number | null
+    height: number | null
+    format: ImageFormat | null
+    usage: Record<string, unknown> | null
+    moderationDetails: Record<string, unknown> | null
+  }
+  storedOutput?: {
+    filename: string
+    width: number | null
+    height: number | null
+    format: ImageFormat
+    encodingQuality: number | null
+  }
 }
 
 /** Open the generated image in the OS file manager. */

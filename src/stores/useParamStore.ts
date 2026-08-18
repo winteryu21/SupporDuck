@@ -132,7 +132,9 @@ export function migratePersistedParams(
     promptMode: promptMode ?? DEFAULTS.promptMode,
     orchestratorModel: orchestratorModel ?? DEFAULTS.orchestratorModel,
     n: typeof value.n === 'number' ? Math.min(8, Math.max(1, Math.trunc(value.n))) : DEFAULTS.n,
-    encodingQuality: encodingQuality ?? DEFAULTS.encodingQuality,
+    encodingQuality: encodingQuality === undefined
+      ? DEFAULTS.encodingQuality
+      : Math.min(100, Math.max(1, Math.trunc(encodingQuality))),
     references: [],
     useQualityGuide: value.useQualityGuide === true,
     useStyleGuide: value.useStyleGuide === true,

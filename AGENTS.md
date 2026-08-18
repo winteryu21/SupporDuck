@@ -6,9 +6,9 @@
 
 ## Project Overview
 
-SupporDuck is a local-first web UI for OpenAI image generation (gpt-image-2).
-It reuses Codex CLI authentication via an OAuth proxy and persists generated
-images with rich sidecar metadata to the local filesystem.
+SupporDuck is a local-first web UI for OpenAI's managed image generation tool.
+It reuses Codex CLI authentication via an OAuth proxy, calls the Responses API,
+and persists generated images with rich sidecar metadata to the local filesystem.
 
 **Single-process architecture.** No Express, no separate API server. The Vite
 dev server hosts both the React frontend and all API routes through a custom
@@ -37,11 +37,11 @@ src/
 │   ├── constants.ts        # Ports, model defaults, URLs
 │   ├── file-storage.ts     # Image + JSON sidecar save/load
 │   ├── generation-service.ts # Queue item → provider call → image save
-│   ├── image-gen.ts        # Images API + Auto prompt enhancement
+│   ├── image-gen.ts        # OAuth Responses image tool + Assisted enhancement
 │   ├── job-repository.ts   # SQLite job/item persistence
 │   ├── job-runner.ts       # Fair scheduling, cancellation, retry
 │   ├── oauth-proxy.ts      # Adopt or start pinned OAuth proxy
-│   ├── prompts.ts          # Developer/User prompt templates & suffixes
+│   ├── prompts.ts          # Versioned relay and explicit enhancer instructions
 │   └── api-plugin.ts       # HTTP routes + runtime composition
 ├── shared/           # Runtime schemas and client/server contracts
 ├── stores/           # Zustand stores (one per domain)
@@ -92,8 +92,8 @@ responsive layouts. Required verification commands are `npm run lint`,
 - **Do NOT create a separate server process.** Everything runs in Vite's dev server.
 - **Do NOT use `require()` or CommonJS.** The project is ESM-only.
 - **Do NOT hardcode ports.** Use `constants.ts`.
-- **Do NOT send `background=transparent` with `format=jpeg`.** The server
-  auto-corrects this, but client code should also prevent it in the UI.
+- **Do NOT call `/v1/images/*` or infer a hidden image model.** Generation uses
+  OAuth `/v1/responses` with the managed `image_generation` tool only.
 - **Do NOT strip or omit existing comments/docstrings** when editing files.
 - **Do NOT use Tailwind.** Styling is vanilla CSS Modules with design tokens.
 
@@ -107,11 +107,16 @@ responsive layouts. Required verification commands are `npm run lint`,
 ## Key Architecture Decisions
 
 ### Prompt Pipeline
-Three prompt layers are stored per image:
-1. `userPrompt` — The user's original text.
-2. `prompt` — The exact Images API prompt. Direct mode uses `userPrompt`
-   unchanged; Auto mode enhances it once with the selected text model.
-3. `revisedPrompt` — The enhanced or provider-revised prompt when present.
+Five prompt stages are stored per schema-v3 image:
+1. `original` — The user's original text, including leading/trailing whitespace.
+2. `enhanced` — The optional Assisted draft produced before job creation.
+3. `approved` — The draft explicitly accepted or edited by the user.
+4. `sent` — The exact user text sent through OAuth Responses.
+5. `revised` — The provider-reported image-tool revision, when available.
+
+Faithful requires `approved === original`. Assisted enhancement never creates a
+job until the user reviews it. The image call uses a versioned developer relay
+instruction, exactly one forced `image_generation` tool call, and no web search.
 
 ### Request Queue (`job-repository.ts`, `job-runner.ts`)
 - Jobs and per-image items persist in `~/.supporduck/supporduck.sqlite`.
@@ -131,8 +136,12 @@ Three prompt layers are stored per image:
 ### Image Storage
 - Path: `~/.supporduck/generated/{workspaceId}/`
 - Image file: `{timestamp}_{randomHex}.{format}`
-- Metadata sidecar: `.meta/{filename}.json` with requested and inspected actual
-  model, size, and format. Provider output is never resized or cropped.
+- Metadata sidecar: `.meta/{filename}.json`. Schema v3 separates prompt
+  provenance, developer instruction, request, provider output, and stored output.
+- Provider output is inspected before storage and is never resized or cropped.
+  Only file encoding is converted to the requested PNG, JPEG, or WebP format.
+- A custom-size mismatch records `OUTPUT_SIZE_MISMATCH`; it is never hidden or
+  repaired locally. The provider image model stays null when it is not reported.
 - Thumbnail: `.thumbs/{basename}_thumb.webp`.
 
 ### Custom Size Validation

@@ -21,6 +21,36 @@ function fmtNum(n: unknown): string {
   return n.toLocaleString()
 }
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null
+}
+
+function firstString(...values: unknown[]): string | null {
+  for (const value of values) {
+    if (typeof value === 'string') return value
+  }
+  return null
+}
+
+function firstNumber(...values: unknown[]): number | null {
+  for (const value of values) {
+    if (typeof value === 'number') return value
+  }
+  return null
+}
+
+function fmtSize(output: Record<string, unknown> | null): string {
+  return typeof output?.width === 'number' && typeof output.height === 'number'
+    ? `${output.width}×${output.height}`
+    : 'Unknown'
+}
+
+function fmtRequestedSize(value: string): string {
+  return value === 'auto' ? 'Auto' : value.replace('x', '×')
+}
+
 /**
  * Slide-out panel showing the full JSON sidecar metadata
  * for the currently viewed image.
@@ -51,18 +81,29 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
   const meta = isCurrent ? loadState.meta : null
   const error = isCurrent ? loadState.error : null
 
-  const usage = meta?.usage && typeof meta.usage === 'object'
-    ? meta.usage as Record<string, unknown>
-    : null
-  const requested = meta?.requested && typeof meta.requested === 'object'
-    ? meta.requested as Record<string, unknown>
-    : null
-  const actual = meta?.actual && typeof meta.actual === 'object'
-    ? meta.actual as Record<string, unknown>
-    : null
-  const actualSize = typeof actual?.width === 'number' && typeof actual.height === 'number'
-    ? `${actual.width}×${actual.height}`
-    : 'Unknown'
+  const provenance = asRecord(meta?.promptProvenance)
+  const developerInstruction = asRecord(meta?.developerInstruction)
+  const request = asRecord(meta?.request)
+  const providerOutput = asRecord(meta?.providerOutput)
+  const storedOutput = asRecord(meta?.storedOutput)
+  const requested = asRecord(meta?.requested)
+  const actual = asRecord(meta?.actual)
+  const usage = asRecord(providerOutput?.usage) ?? asRecord(meta?.usage)
+  const moderationDetails = asRecord(providerOutput?.moderationDetails)
+  const isV3 = meta?.schemaVersion === 3 && provenance !== null
+  const requestedSize = fmtRequestedSize(
+    firstString(request?.size, requested?.size, meta?.size) ?? 'Unknown',
+  )
+  const providerSize = fmtSize(providerOutput ?? actual)
+  const storedSize = fmtSize(storedOutput ?? actual)
+  const requestedFormat = firstString(request?.format, requested?.format, meta?.format) ?? 'Unknown'
+  const providerFormat = firstString(providerOutput?.format, actual?.format, meta?.format) ?? 'Unknown'
+  const storedFormat = firstString(storedOutput?.format, meta?.format, actual?.format) ?? 'Unknown'
+  const encodingQuality = firstNumber(
+    storedOutput?.encodingQuality,
+    request?.encodingQuality,
+    meta?.outputCompression,
+  )
   const warnings = Array.isArray(meta?.warningCodes)
     ? meta.warningCodes.filter((warning): warning is string => typeof warning === 'string')
     : []
@@ -80,53 +121,105 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
         </div>
 
         {/* Content */}
-        {error && <div className={styles.error}>{error}</div>}
+        {error && <div className={styles.error} role="alert">{error}</div>}
         {!meta && !error && <div className={styles.loading}>Loading...</div>}
         {meta && (
           <div className={styles.content}>
-            {/* User Prompt */}
-            <PromptSection
-              label="User Prompt"
-              text={(meta.userPrompt as string) || '—'}
-            />
-
-            {/* Prompt (sent to API) */}
-            {typeof meta.prompt === 'string' && meta.prompt !== meta.userPrompt && (
-              <PromptSection
-                label="Prompt (sent to API)"
-                text={(meta.prompt as string) || '—'}
-              />
-            )}
-
-            {/* Revised Prompt */}
-            {typeof meta.revisedPrompt === 'string' && meta.revisedPrompt.length > 0 && (
-              <PromptSection
-                label="Revised Prompt (by LLM)"
-                text={meta.revisedPrompt as string}
-              />
+            {/* Prompt provenance */}
+            {isV3 ? (
+              <>
+                <PromptSection
+                  label="Original"
+                  text={firstString(provenance.original) ?? '—'}
+                />
+                {typeof provenance.enhanced === 'string' && (
+                  <PromptSection label="Enhanced" text={provenance.enhanced} />
+                )}
+                <PromptSection
+                  label="Approved"
+                  text={firstString(provenance.approved) ?? '—'}
+                />
+                <PromptSection
+                  label="Sent to OpenAI"
+                  text={firstString(provenance.sent) ?? '—'}
+                />
+                {typeof provenance.revised === 'string' && provenance.revised.length > 0 && (
+                  <PromptSection label="Revised by OpenAI" text={provenance.revised} />
+                )}
+                {typeof developerInstruction?.text === 'string' && (
+                  <PromptSection
+                    label={`Developer Instruction (${firstString(developerInstruction.version) ?? 'unversioned'})`}
+                    text={developerInstruction.text}
+                  />
+                )}
+              </>
+            ) : (
+              <>
+                <PromptSection
+                  label="User Prompt"
+                  text={firstString(meta.userPrompt) ?? '—'}
+                />
+                {typeof meta.prompt === 'string' && meta.prompt !== meta.userPrompt && (
+                  <PromptSection label="Prompt (sent to API)" text={meta.prompt || '—'} />
+                )}
+                {typeof meta.revisedPrompt === 'string' && meta.revisedPrompt.length > 0 && (
+                  <PromptSection label="Revised Prompt (by LLM)" text={meta.revisedPrompt} />
+                )}
+              </>
             )}
 
             {/* Generation Parameters */}
             <div className={styles.section}>
               <span className={styles.sectionLabel}>Parameters</span>
               <div className={styles.paramsGrid}>
-                <Param label="Prompt Model" value={(requested?.model as string) || (meta.model as string)} />
-                <Param label="Image Model" value={(actual?.model as string) || (requested?.imageModel as string) || (meta.imageModel as string)} />
-                <Param label="Quality" value={meta.quality as string} />
-                <Param label="Requested Size" value={(requested?.size as string) || (meta.size as string)} />
-                <Param label="Actual Size" value={actualSize} warning={warnings.includes('OUTPUT_SIZE_MISMATCH')} />
-                <Param label="Mode" value={meta.mode as string} />
-                <Param label="Requested Format" value={(requested?.format as string) || (meta.format as string)} />
-                <Param label="Actual Format" value={(actual?.format as string) || (meta.format as string)} warning={warnings.includes('OUTPUT_FORMAT_MISMATCH')} />
-                <Param label="Background" value={(meta.background as string) || 'auto'} />
-                <Param label="Moderation" value={meta.moderation as string} />
-                {typeof meta.outputCompression === 'number' && (
-                  <Param label="Compression" value={`${meta.outputCompression}%`} />
+                <Param
+                  label="Orchestrator"
+                  value={firstString(
+                    request?.orchestratorModel,
+                    requested?.orchestratorModel,
+                    requested?.model,
+                    meta.model,
+                  ) ?? 'Unknown'}
+                />
+                <Param label="Image Backend" value="Managed by OpenAI" />
+                <Param
+                  label="Provider Image Model"
+                  value={firstString(providerOutput?.imageModel, actual?.model, meta.imageModel) ?? 'Not reported'}
+                />
+                <Param label="Quality" value={firstString(request?.quality, meta.quality) ?? 'Unknown'} />
+                <Param label="Requested Size" value={requestedSize} />
+                <Param
+                  label="Provider Actual Size"
+                  value={providerSize}
+                  warning={warnings.includes('OUTPUT_SIZE_MISMATCH')}
+                />
+                {isV3 && <Param label="Stored Size" value={storedSize} />}
+                <Param label="Mode" value={firstString(provenance?.mode, meta.mode) ?? 'Unknown'} />
+                <Param label="Requested Format" value={requestedFormat} />
+                <Param label="Provider Format" value={providerFormat} />
+                <Param
+                  label="Stored Format"
+                  value={storedFormat}
+                  warning={!isV3 && warnings.includes('OUTPUT_FORMAT_MISMATCH')}
+                />
+                <Param label="Background" value={firstString(request?.background, meta.background) ?? 'auto'} />
+                <Param label="Moderation" value={firstString(request?.moderation, meta.moderation) ?? 'Unknown'} />
+                {encodingQuality !== null && (
+                  <Param label="Encoding Quality" value={`${encodingQuality}%`} />
+                )}
+                {typeof request?.referenceCount === 'number' && (
+                  <Param label="Reference Images" value={String(request.referenceCount)} />
                 )}
               </div>
-              {warnings.length > 0 && (
+              {warnings.includes('OUTPUT_SIZE_MISMATCH') && (
                 <p className={styles.warning} role="status">
-                  The provider output differs from the request. The original image was preserved unchanged.
+                  OpenAI returned {providerSize} for the requested {requestedSize}. SupporDuck kept the
+                  pixel dimensions unchanged; only the requested file encoding may have been applied.
+                </p>
+              )}
+              {warnings.some((warning) => warning !== 'OUTPUT_SIZE_MISMATCH') && (
+                <p className={styles.warning} role="status">
+                  Additional output warnings: {warnings.filter((warning) => warning !== 'OUTPUT_SIZE_MISMATCH').join(', ')}
                 </p>
               )}
             </div>
@@ -143,17 +236,34 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
               </div>
             )}
 
+            {/* Provider moderation details */}
+            {moderationDetails !== null && (
+              <PromptSection
+                label="Moderation Details"
+                text={JSON.stringify(moderationDetails, null, 2)}
+              />
+            )}
+
             {/* Metadata */}
             <div className={styles.section}>
               <span className={styles.sectionLabel}>Metadata</span>
               <div className={styles.paramsGrid}>
                 <Param label="Created" value={fmtDate(meta.createdAt)} />
-                <Param label="Filename" value={meta.filename as string} />
-                {typeof meta.webSearchCalls === 'number' && (
+                <Param label="Filename" value={firstString(meta.filename) ?? 'Unknown'} />
+                {typeof meta.schemaVersion === 'number' && (
+                  <Param label="Sidecar Schema" value={`v${meta.schemaVersion}`} />
+                )}
+                {typeof providerOutput?.transport === 'string' && (
+                  <Param label="Transport" value={providerOutput.transport} />
+                )}
+                {!isV3 && typeof meta.webSearchCalls === 'number' && (
                   <Param label="Web Searches" value={String(meta.webSearchCalls)} />
                 )}
-                {typeof meta.responseId === 'string' && meta.responseId.length > 0 && (
-                  <Param label="Response ID" value={meta.responseId.slice(-12)} />
+                {firstString(providerOutput?.responseId, meta.responseId) && (
+                  <Param
+                    label="Response ID"
+                    value={firstString(providerOutput?.responseId, meta.responseId) ?? 'Unknown'}
+                  />
                 )}
               </div>
             </div>

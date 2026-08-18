@@ -20,7 +20,7 @@ function getWorkspaceDir(workspaceId: string | null): string {
 }
 
 export type ImageMeta = {
-  schemaVersion?: 2
+  schemaVersion?: 2 | 3
   filename: string
   prompt: string
   userPrompt: string
@@ -33,7 +33,7 @@ export type ImageMeta = {
   outputCompression: number | null
   moderation: string
   model: string
-  imageModel?: string
+  imageModel?: string | null
   provider: string
   workspaceId: string | null
   createdAt: number
@@ -44,7 +44,8 @@ export type ImageMeta = {
     size: string
     format: ImageFormat
     model: string
-    imageModel: string
+    imageModel?: string | null
+    orchestratorModel?: string
   }
   actual?: {
     width: number | null
@@ -53,26 +54,68 @@ export type ImageMeta = {
     model: string | null
   }
   warningCodes?: string[]
+  promptProvenance?: {
+    original: string
+    enhanced: string | null
+    approved: string
+    sent: string
+    revised: string | null
+    mode: 'faithful' | 'assisted'
+  }
+  developerInstruction?: {
+    text: string
+    version: string
+  }
+  request?: {
+    orchestratorModel: string
+    quality: string
+    size: string
+    format: ImageFormat
+    encodingQuality: number | null
+    background: string
+    moderation: string
+    referenceCount: number
+  }
+  providerOutput?: {
+    transport: 'oauth_responses_image_generation'
+    responseId: string | null
+    imageModel: string | null
+    width: number | null
+    height: number | null
+    format: ImageFormat | null
+    usage: Record<string, unknown> | null
+    moderationDetails: Record<string, unknown> | null
+  }
+  storedOutput?: {
+    filename: string
+    width: number | null
+    height: number | null
+    format: ImageFormat
+    encodingQuality: number | null
+  }
 }
 
 export type SaveImageOpts = {
-  /** The prompt sent to the API (may be wrapped/modified). */
-  prompt: string
-  /** The original user input before any modification. */
-  userPrompt: string
+  originalPrompt: string
+  enhancedPrompt: string | null
+  approvedPrompt: string
+  sentPrompt: string
   revisedPrompt: string | null
-  mode: string
+  promptMode: 'faithful' | 'assisted'
+  developerPrompt: string
+  developerPromptVersion: string
   quality: string
   size: string
-  format?: string
+  format: ImageFormat
   background?: string | null
-  outputCompression?: number | null
+  encodingQuality?: number | null
   moderation: string
-  model: string
-  imageModel: string
+  orchestratorModel: string
+  providerImageModel: string | null
+  moderationDetails: Record<string, unknown> | null
+  referenceCount: number
   workspaceId: string | null
   usage: Record<string, unknown> | null
-  webSearchCalls: number
   responseId: string | null
 }
 
@@ -89,28 +132,79 @@ export type ImageOutputInspection = {
   warningCodes: string[]
 }
 
+async function inspectImage(image: Buffer): Promise<Omit<ImageOutputInspection, 'warningCodes'>> {
+  const metadata = await sharp(image).metadata()
+  return {
+    width: metadata.width ?? null,
+    height: metadata.height ?? null,
+    format: normalizeFormat(metadata.format),
+  }
+}
+
 /** Inspect provider bytes without modifying them and compare them with the request. */
 export async function inspectImageOutput(
   image: Buffer,
   requestedSize: string,
   requestedFormat: ImageFormat,
 ): Promise<ImageOutputInspection> {
-  const metadata = await sharp(image).metadata()
-  const actualFormat = normalizeFormat(metadata.format)
-  const actualSize = metadata.width && metadata.height
-    ? `${metadata.width}x${metadata.height}`
+  const inspected = await inspectImage(image)
+  const actualSize = inspected.width && inspected.height
+    ? `${inspected.width}x${inspected.height}`
     : null
   const warningCodes: string[] = []
   if (requestedSize !== 'auto' && actualSize && actualSize !== requestedSize) {
     warningCodes.push('OUTPUT_SIZE_MISMATCH')
   }
-  if (actualFormat && actualFormat !== requestedFormat) {
+  if (inspected.format && inspected.format !== requestedFormat) {
     warningCodes.push('OUTPUT_FORMAT_MISMATCH')
   }
   return {
-    width: metadata.width ?? null,
-    height: metadata.height ?? null,
-    format: actualFormat,
+    ...inspected,
+    warningCodes,
+  }
+}
+
+export type PreparedImageOutput = {
+  bytes: Buffer
+  provider: Omit<ImageOutputInspection, 'warningCodes'>
+  stored: Omit<ImageOutputInspection, 'warningCodes'> & { format: ImageFormat }
+  warningCodes: string[]
+}
+
+/** Convert only the file encoding. Pixel dimensions are never resized or cropped. */
+export async function prepareImageForStorage(
+  providerBytes: Buffer,
+  requestedSize: string,
+  requestedFormat: ImageFormat,
+  encodingQuality: number | null = null,
+): Promise<PreparedImageOutput> {
+  const provider = await inspectImage(providerBytes)
+  const actualSize = provider.width && provider.height
+    ? `${provider.width}x${provider.height}`
+    : null
+  const warningCodes = requestedSize !== 'auto' && actualSize && actualSize !== requestedSize
+    ? ['OUTPUT_SIZE_MISMATCH']
+    : []
+  const quality = Math.min(100, Math.max(1, encodingQuality ?? 90))
+
+  let bytes: Buffer
+  if (requestedFormat === 'png') {
+    bytes = provider.format === 'png' ? providerBytes : await sharp(providerBytes).png().toBuffer()
+  } else if (requestedFormat === 'jpeg') {
+    bytes = await sharp(providerBytes).jpeg({ quality }).toBuffer()
+  } else {
+    bytes = await sharp(providerBytes).webp({ quality }).toBuffer()
+  }
+
+  const inspectedStored = await inspectImage(bytes)
+  return {
+    bytes,
+    provider,
+    stored: {
+      width: inspectedStored.width,
+      height: inspectedStored.height,
+      format: inspectedStored.format ?? requestedFormat,
+    },
     warningCodes,
   }
 }
@@ -132,6 +226,7 @@ function queueLegacyMetadataEnrichment(
   metaPath: string,
   meta: ImageMeta,
 ): void {
+  if (meta.schemaVersion === 3) return
   if (
     meta.schemaVersion === 2 &&
     meta.requested &&
@@ -215,12 +310,97 @@ export function getThumbFilename(filename: string): string {
   return `${base}_thumb.webp`
 }
 
+export function buildImageMetadata(
+  filename: string,
+  opts: SaveImageOpts,
+  prepared: PreparedImageOutput,
+): ImageMeta {
+  return {
+    schemaVersion: 3,
+    filename,
+    prompt: opts.sentPrompt,
+    userPrompt: opts.originalPrompt,
+    revisedPrompt: opts.revisedPrompt,
+    mode: opts.promptMode,
+    quality: opts.quality,
+    size: opts.size,
+    format: prepared.stored.format,
+    background: opts.background ?? null,
+    outputCompression: opts.encodingQuality ?? null,
+    moderation: opts.moderation,
+    model: opts.orchestratorModel,
+    imageModel: opts.providerImageModel,
+    provider: 'oauth-responses',
+    workspaceId: opts.workspaceId,
+    createdAt: Date.now(),
+    usage: opts.usage,
+    webSearchCalls: 0,
+    responseId: opts.responseId,
+    requested: {
+      size: opts.size,
+      format: opts.format,
+      model: opts.orchestratorModel,
+      imageModel: opts.providerImageModel,
+      orchestratorModel: opts.orchestratorModel,
+    },
+    actual: {
+      width: prepared.provider.width,
+      height: prepared.provider.height,
+      format: prepared.stored.format,
+      model: opts.providerImageModel,
+    },
+    warningCodes: prepared.warningCodes,
+    promptProvenance: {
+      original: opts.originalPrompt,
+      enhanced: opts.enhancedPrompt,
+      approved: opts.approvedPrompt,
+      sent: opts.sentPrompt,
+      revised: opts.revisedPrompt,
+      mode: opts.promptMode,
+    },
+    developerInstruction: {
+      text: opts.developerPrompt,
+      version: opts.developerPromptVersion,
+    },
+    request: {
+      orchestratorModel: opts.orchestratorModel,
+      quality: opts.quality,
+      size: opts.size,
+      format: opts.format,
+      encodingQuality: opts.encodingQuality ?? null,
+      background: opts.background ?? 'auto',
+      moderation: opts.moderation,
+      referenceCount: opts.referenceCount,
+    },
+    providerOutput: {
+      transport: 'oauth_responses_image_generation',
+      responseId: opts.responseId,
+      imageModel: opts.providerImageModel,
+      width: prepared.provider.width,
+      height: prepared.provider.height,
+      format: prepared.provider.format,
+      usage: opts.usage,
+      moderationDetails: opts.moderationDetails,
+    },
+    storedOutput: {
+      filename,
+      width: prepared.stored.width,
+      height: prepared.stored.height,
+      format: prepared.stored.format,
+      encodingQuality: opts.format === 'png'
+        ? null
+        : Math.min(100, Math.max(1, opts.encodingQuality ?? 90)),
+    },
+  }
+}
+
 /**
  * Save a generated image and its metadata sidecar JSON.
- * Also generates a WebP thumbnail for gallery display.
+ * Provider pixels are preserved while the file encoding is converted to the
+ * requested PNG, JPEG, or WebP format. A WebP thumbnail is also generated.
  *
  * Directory layout:
- *   {workspaceDir}/{filename}          — original image
+ *   {workspaceDir}/{filename}              — locally encoded image
  *   {workspaceDir}/.meta/{filename}.json  — metadata sidecar
  *   {workspaceDir}/.thumbs/{thumbName}    — 256px WebP thumbnail
  */
@@ -237,58 +417,26 @@ export async function saveGeneratedImage(
     mkdir(thumbDir, { recursive: true }),
   ])
 
-  const requestedFormat = normalizeFormat(opts.format) ?? 'png'
   const rand = randomBytes(4).toString('hex')
-  const imgBuffer = Buffer.from(b64, 'base64')
-  const inspection = await inspectImageOutput(imgBuffer, opts.size, requestedFormat)
-  const actualFormat = inspection.format ?? requestedFormat
-  const filename = `${Date.now()}_${rand}.${actualFormat}`
+  const prepared = await prepareImageForStorage(
+    Buffer.from(b64, 'base64'),
+    opts.size,
+    opts.format,
+    opts.encodingQuality ?? null,
+  )
+  const filename = `${Date.now()}_${rand}.${prepared.stored.format}`
   const filepath = join(dir, filename)
-  await writeAtomic(filepath, imgBuffer)
+  await writeAtomic(filepath, prepared.bytes)
 
   // Generate thumbnail (non-blocking — don't await to keep save fast)
   const thumbPath = join(thumbDir, getThumbFilename(filename))
-  void generateThumbnail(imgBuffer).then(async (thumb) => {
+  void generateThumbnail(prepared.bytes).then(async (thumb) => {
     if (thumb) await writeFile(thumbPath, thumb)
   }).catch((error: unknown) => {
     console.warn(`[storage] Failed to save thumbnail for ${filename}:`, error)
   })
 
-  const meta: ImageMeta = {
-    schemaVersion: 2,
-    filename,
-    prompt: opts.prompt,
-    userPrompt: opts.userPrompt,
-    revisedPrompt: opts.revisedPrompt,
-    mode: opts.mode,
-    quality: opts.quality,
-    size: opts.size,
-    format: actualFormat,
-    background: opts.background ?? null,
-    outputCompression: opts.outputCompression ?? null,
-    moderation: opts.moderation,
-    model: opts.model,
-    imageModel: opts.imageModel,
-    provider: 'oauth',
-    workspaceId: opts.workspaceId,
-    createdAt: Date.now(),
-    usage: opts.usage,
-    webSearchCalls: opts.webSearchCalls,
-    responseId: opts.responseId,
-    requested: {
-      size: opts.size,
-      format: requestedFormat,
-      model: opts.model,
-      imageModel: opts.imageModel,
-    },
-    actual: {
-      width: inspection.width,
-      height: inspection.height,
-      format: actualFormat,
-      model: opts.imageModel,
-    },
-    warningCodes: inspection.warningCodes,
-  }
+  const meta = buildImageMetadata(filename, opts, prepared)
 
   await writeAtomic(join(metaDir, `${filename}.json`), JSON.stringify(meta, null, 2))
 

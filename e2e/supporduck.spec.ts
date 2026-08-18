@@ -17,6 +17,64 @@ const image = {
   warningCodes: ['OUTPUT_SIZE_MISMATCH'],
 }
 
+const imageMetadata = {
+  schemaVersion: 3,
+  filename: image.filename,
+  userPrompt: 'Original prompt from sidecar',
+  prompt: 'Approved prompt sent verbatim',
+  revisedPrompt: image.revisedPrompt,
+  mode: 'assisted',
+  quality: 'high',
+  size: '1024x1232',
+  format: 'webp',
+  background: 'auto',
+  outputCompression: 82,
+  moderation: 'low',
+  model: 'gpt-5.6-terra',
+  imageModel: null,
+  createdAt: Date.now(),
+  warningCodes: ['OUTPUT_SIZE_MISMATCH'],
+  promptProvenance: {
+    original: 'Original prompt from sidecar',
+    enhanced: 'Enhanced prompt preview',
+    approved: 'Approved prompt sent verbatim',
+    sent: 'Approved prompt sent verbatim',
+    revised: image.revisedPrompt,
+    mode: 'assisted',
+  },
+  developerInstruction: {
+    text: 'Relay the approved prompt verbatim.',
+    version: 'image-relay-v1',
+  },
+  request: {
+    orchestratorModel: 'gpt-5.6-terra',
+    quality: 'high',
+    size: '1024x1232',
+    format: 'webp',
+    encodingQuality: 82,
+    background: 'auto',
+    moderation: 'low',
+    referenceCount: 0,
+  },
+  providerOutput: {
+    transport: 'oauth_responses_image_generation',
+    responseId: 'resp_e2e_provenance',
+    imageModel: null,
+    width: 1024,
+    height: 1536,
+    format: 'png',
+    usage: { input_tokens: 10, output_tokens: 20, total_tokens: 30 },
+    moderationDetails: { filtered: false },
+  },
+  storedOutput: {
+    filename: image.filename,
+    width: 1024,
+    height: 1536,
+    format: 'webp',
+    encodingQuality: 82,
+  },
+}
+
 const runningJob = {
   id: 'job_e2e_running',
   seq: 1,
@@ -164,10 +222,16 @@ async function mockRuntime(page: Page, options: MockRuntimeOptions = {}): Promis
     contentType: 'application/json',
     body: JSON.stringify({ entries: [] }),
   }))
-  await page.route('**/images/**', (route) => route.fulfill({
-    contentType: 'image/png',
-    body: transparentPng,
-  }))
+  await page.route('**/images/**', (route) => {
+    const url = new URL(route.request().url())
+    if (url.searchParams.has('meta')) {
+      return route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify(imageMetadata),
+      })
+    }
+    return route.fulfill({ contentType: 'image/png', body: transparentPng })
+  })
 }
 
 test('shows server-owned item progress without viewport overflow', async ({ page }, testInfo) => {
@@ -199,6 +263,18 @@ test('shows server-owned item progress without viewport overflow', async ({ page
   expect(pageErrors).toEqual([])
 
   await page.screenshot({ path: testInfo.outputPath('job-progress.png'), fullPage: true })
+
+  await page.getByRole('button', { name: 'Image 1, completed' }).click()
+  await page.getByRole('button', { name: 'Image information' }).click()
+  await expect(page.getByText('Original', { exact: true })).toBeVisible()
+  await expect(page.getByText('Enhanced', { exact: true })).toBeVisible()
+  await expect(page.getByText('Approved', { exact: true })).toBeVisible()
+  await expect(page.getByText('Sent to OpenAI', { exact: true })).toBeVisible()
+  await expect(page.getByText('Revised by OpenAI', { exact: true })).toBeVisible()
+  await expect(page.getByText('Provider Image Model').locator('..')).toContainText('Not reported')
+  await expect(page.getByText('Provider Actual Size').locator('..')).toContainText('1024×1536')
+  await expect(page.getByText('Requested Size').locator('..')).toContainText('1024×1232')
+  await page.screenshot({ path: testInfo.outputPath('image-provenance.png'), fullPage: true })
 })
 
 test('persists the functional theme toggle', async ({ page }, testInfo) => {

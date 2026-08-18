@@ -44,4 +44,9 @@ describe('parameter persistence migration', () => {
       moderation: 'low',
     })
   })
+
+  it('clamps legacy encoding quality to the local encoder range', () => {
+    expect(migratePersistedParams({ outputCompression: 0 }).encodingQuality).toBe(1)
+    expect(migratePersistedParams({ outputCompression: 101 }).encodingQuality).toBe(100)
+  })
 })

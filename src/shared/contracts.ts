@@ -83,7 +83,7 @@ export const generateRequestSchema = z.object({
   moderation: z.enum(['auto', 'low']).default('low'),
   references: z.array(z.string().min(1).max(30_000_000)).max(5).default([]),
   background: z.enum(['auto', 'opaque']).default('auto'),
-  encodingQuality: z.number().int().min(0).max(100).optional(),
+  encodingQuality: z.number().int().min(1).max(100).optional(),
   n: z.number().int().min(1).max(MAX_IMAGES_PER_JOB).default(1),
   workspaceId: safeIdSchema.nullable().default(null),
   requestId: safeIdSchema.optional(),
