@@ -7,9 +7,9 @@
 ## Project Overview
 
 SupporDuck is a local-first web UI for OpenAI image generation. It reuses Codex
-CLI authentication through an OAuth proxy, generates through the OAuth Images
-routes, and persists images with rich sidecar metadata to the local filesystem.
-The Responses API is used only for the explicit Assisted prompt-review step.
+CLI authentication, generates through either OAuth Images or the integrated
+OAuth Responses image tool, and persists images with rich sidecar metadata to
+the local filesystem.
 
 **Single-process architecture.** No Express, no separate API server. The Vite
 dev server hosts both the React frontend and all API routes through a custom
@@ -20,7 +20,7 @@ dev server hosts both the React frontend and all API routes through a custom
 | Frontend | React 19, Zustand 5, CSS Modules        |
 | Backend  | Vite 8 `configureServer` middleware      |
 | Language | TypeScript 6 (strict)                    |
-| Auth     | OAuth proxy (Codex CLI token reuse)      |
+| Auth     | Codex OAuth credentials + pinned proxy   |
 
 ## Directory Layout
 
@@ -38,11 +38,12 @@ src/
 │   ├── constants.ts        # Ports, model defaults, URLs
 │   ├── file-storage.ts     # Image + JSON sidecar save/load
 │   ├── generation-service.ts # Queue item → provider call → image save
-│   ├── image-gen.ts        # OAuth Images generation/edit + Assisted enhancement
+│   ├── image-gen.ts        # Direct Images + integrated Responses generation
 │   ├── job-repository.ts   # SQLite job/item persistence
 │   ├── job-runner.ts       # Fair scheduling, cancellation, retry
 │   ├── oauth-proxy.ts      # Adopt or start pinned OAuth proxy
-│   ├── prompts.ts          # Versioned explicit enhancer instruction
+│   ├── oauth-transport.ts  # Raw Codex OAuth Responses transport
+│   ├── prompts.ts          # Versioned Preserve/Adaptive instructions
 │   └── api-plugin.ts       # HTTP routes + runtime composition
 ├── shared/           # Runtime schemas and client/server contracts
 ├── stores/           # Zustand stores (one per domain)
@@ -93,12 +94,13 @@ responsive layouts. Required verification commands are `npm run lint`,
 - **Do NOT create a separate server process.** Everything runs in Vite's dev server.
 - **Do NOT use `require()` or CommonJS.** The project is ESM-only.
 - **Do NOT hardcode ports.** Use `constants.ts`.
-- **Do NOT request `image_generation` through OAuth `/v1/responses`.** The Codex
-  upstream strips that hosted tool. Use the OAuth proxy's supported
-  `/v1/images/generations` and `/v1/images/edits` routes with `gpt-image-2`.
-- **Do NOT send `moderation` or `n` to ChatGPT OAuth Images.** Those public API
-  options are unsupported here. Moderation is provider-controlled, while image
-  count is implemented as separate persistent queue items.
+- **Do NOT send hosted Responses tools through the proxy's compatibility
+  adapter.** It strips them. Preserve and Adaptive must use the pinned
+  `@openai-oauth/core` transport in `oauth-transport.ts`.
+- **Do NOT send `moderation` to ChatGPT OAuth Images.** Direct moderation is
+  provider-controlled. `low | auto` applies only to the Responses image tool.
+- **Do NOT send upstream `n`.** Image count is implemented as separate durable
+  queue items so retries and partial completion remain image-granular.
 - **Do NOT strip or omit existing comments/docstrings** when editing files.
 - **Do NOT use Tailwind.** Styling is vanilla CSS Modules with design tokens.
 
@@ -112,23 +114,26 @@ responsive layouts. Required verification commands are `npm run lint`,
 ## Key Architecture Decisions
 
 ### Prompt Pipeline
-Five prompt stages are stored per schema-v3 image:
-1. `original` — The user's original text, including leading/trailing whitespace.
-2. `enhanced` — The optional Assisted draft produced before job creation.
-3. `approved` — The draft explicitly accepted or edited by the user.
-4. `sent` — The exact approved text sent through OAuth Images.
-5. `revised` — The provider-reported image revision, when available.
+Schema-v4 keeps `original`, legacy-compatible `enhanced`, `approved`, `sent`, and
+provider-reported `revised` fields. New jobs always store `enhanced = null` and
+`approved === original`; the app never performs a separate hidden rewrite.
 
-Faithful requires `approved === original`. Assisted enhancement never creates a
-job until the user reviews it. Assisted uses a versioned developer instruction
-in a text-only Responses call; both modes then send the approved prompt directly
-to OAuth Images. Provider-default requests send only `model` and `prompt`; explicit
-quality, size, or opaque background values are added only when selected. Generation
-performs no hidden app-owned prompt rewrite or web search.
+- `Direct` sends the original prompt through OAuth Images without an
+  orchestrator. Moderation is provider-controlled.
+- `Preserve` sends the original prompt and a separate verbatim-relay developer
+  instruction through OAuth Responses with one `image_generation` tool.
+- `Adaptive` uses the same integrated Responses call but allows the selected
+  orchestrator to interpret or enrich the prompt. Quality/style guides apply
+  only here.
+
+Responses generation does not add web search or select an image model locally.
+The exact user input, developer instruction, provider revision, transport, and
+moderation mode are recorded independently.
 
 ### Request Queue (`job-repository.ts`, `job-runner.ts`)
 - Jobs and per-image items persist in `~/.supporduck/supporduck.sqlite`.
-- Global image concurrency is 3 and jobs are scheduled fairly.
+- Global image concurrency is persisted in SQLite, configurable from 1 to 48,
+  and defaults to the legacy peak of 48. Jobs are scheduled fairly.
 - Auto-retry runs up to 4 times for 429, timeout, network, and 5xx failures.
 - `Retry-After` and exponential backoff are respected; safety failures stop.
 - Browser refresh does not affect work. Running items found after a server
@@ -144,7 +149,7 @@ performs no hidden app-owned prompt rewrite or web search.
 ### Image Storage
 - Path: `~/.supporduck/generated/{workspaceId}/`
 - Image file: `{timestamp}_{randomHex}.{format}`
-- Metadata sidecar: `.meta/{filename}.json`. Schema v3 separates prompt
+- Metadata sidecar: `.meta/{filename}.json`. Schema v4 separates prompt
   provenance, developer instruction, request, provider output, and stored output.
 - Provider output is inspected before storage and is never resized or cropped.
   Only file encoding is converted to the requested PNG, JPEG, or WebP format.
