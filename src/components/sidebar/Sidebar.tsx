@@ -237,7 +237,9 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
         quality: params.quality,
         size: resolvedSize,
         format: params.format,
-        moderation: params.promptMode === 'direct' ? 'provider_default' : params.moderation,
+        moderation: params.promptMode === 'direct'
+          ? 'provider_default'
+          : params.moderation === 'auto' ? 'auto' : 'low',
         background: params.background,
         ...(needsCompression ? { encodingQuality: params.encodingQuality } : {}),
         ...(params.references.length > 0 ? { references: params.references } : {}),

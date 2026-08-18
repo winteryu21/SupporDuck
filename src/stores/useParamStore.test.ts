@@ -69,4 +69,20 @@ describe('parameter persistence migration', () => {
     expect(useParamStore.getState().moderation).toBe('auto')
     useParamStore.getState().resetAll()
   })
+
+  it('repairs a stale provider-controlled value when entering Preserve', () => {
+    expect(migratePersistedParams({
+      promptMode: 'preserve',
+      moderation: 'provider_default',
+    }).moderation).toBe('low')
+
+    useParamStore.setState({
+      promptMode: 'direct',
+      moderation: 'provider_default' as never,
+    })
+    useParamStore.getState().setPromptMode('preserve')
+
+    expect(useParamStore.getState().moderation).toBe('low')
+    useParamStore.getState().resetAll()
+  })
 })

@@ -105,6 +105,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function normalizeResponsesModeration(value: unknown): 'low' | 'auto' {
+  return value === 'auto' ? 'auto' : 'low'
+}
+
 /** Translate persisted parameters to the current OAuth-supported contract. */
 export function migratePersistedParams(
   value: unknown,
@@ -136,7 +140,7 @@ export function migratePersistedParams(
     customHeight: typeof value.customHeight === 'number' ? value.customHeight : DEFAULTS.customHeight,
     format: value.format === 'jpeg' || value.format === 'webp' ? value.format : 'png',
     background: value.background === 'opaque' ? 'opaque' : 'auto',
-    moderation: value.moderation === 'auto' ? 'auto' : 'low',
+    moderation: normalizeResponsesModeration(value.moderation),
     promptMode: resolvedPromptMode,
     orchestratorModel: orchestratorModel ?? DEFAULTS.orchestratorModel,
     n: typeof value.n === 'number' ? Math.min(8, Math.max(1, Math.trunc(value.n))) : DEFAULTS.n,
@@ -155,17 +159,18 @@ export const useParamStore = create<ParamState>()(
     (set) => ({
       ...DEFAULTS,
       setParam: (key, value) => set({ [key]: value }),
-      setPromptMode: (promptMode) => set({
+      setPromptMode: (promptMode) => set((state) => ({
         promptMode,
+        moderation: normalizeResponsesModeration(state.moderation),
         ...(promptMode === 'adaptive'
           ? {}
           : { useQualityGuide: false, useStyleGuide: false }),
-      }),
+      })),
       resetAll: () => set(DEFAULTS),
     }),
     {
       name: 'supporduck-params',
-      version: 4,
+      version: 5,
       migrate: (persisted) => migratePersistedParams(persisted),
       partialize: (state) => ({
         quality: state.quality,

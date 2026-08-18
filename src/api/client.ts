@@ -67,7 +67,12 @@ async function readError(response: Response): Promise<ApiError> {
   const contentType = response.headers.get('content-type') ?? ''
   if (contentType.includes('application/json')) {
     const error = await response.json().catch(() => null) as ErrorResponse | null
-    return new ApiError(error?.error || `Request failed (${response.status})`, {
+    const message = error?.error || `Request failed (${response.status})`
+    const firstDetail = error?.details?.[0]
+    const detail = firstDetail
+      ? `${firstDetail.path ? `${firstDetail.path}: ` : ''}${firstDetail.message}`
+      : null
+    return new ApiError(detail ? `${message}: ${detail}` : message, {
       status: response.status,
       code: error?.code,
       retryable: error?.retryable,
