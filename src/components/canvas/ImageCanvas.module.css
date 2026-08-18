@@ -28,6 +28,25 @@
   font-weight: var(--weight-medium);
 }
 
+.toolbarContext {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.toolbarStatus {
+  overflow: hidden;
+  color: var(--success);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toolbarStatusError {
+  color: var(--error);
+}
+
 .toolbarActions {
   display: flex;
   gap: var(--space-1);
@@ -51,6 +70,11 @@
 .toolbarBtn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.toolbarBtn:disabled {
+  cursor: wait;
+  opacity: 0.45;
 }
 
 .toolbarBtnDanger:hover {

@@ -6,6 +6,8 @@ import { classifyError } from './classify.ts'
 import { startOAuthProxy } from './oauth-proxy.ts'
 import { OAUTH_PROXY_PORT } from './constants.ts'
 import { existsSync, createReadStream } from 'fs'
+import { spawn } from 'child_process'
+import { basename, dirname, isAbsolute, relative, resolve } from 'path'
 
 // ── Job tracking ───────────────────────────────────────────────────────
 // Keeps generation results in memory so the client can poll for status
@@ -61,6 +63,46 @@ async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> 
 function json(res: ServerResponse, status: number, data: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json' })
   res.end(JSON.stringify(data))
+}
+
+/** Spawn a detached desktop command and resolve only after the process starts. */
+function spawnDetached(command: string, args: string[]): Promise<void> {
+  return new Promise((resolveSpawn, reject) => {
+    const child = spawn(command, args, {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    })
+
+    child.once('error', reject)
+    child.once('spawn', () => {
+      child.unref()
+      resolveSpawn()
+    })
+  })
+}
+
+/** Open a file manager window with the generated image selected when supported. */
+function openInFileManager(filepath: string): Promise<void> {
+  if (process.platform === 'win32') {
+    return spawnDetached('explorer.exe', [`/select,${filepath}`])
+  }
+  if (process.platform === 'darwin') {
+    return spawnDetached('open', ['-R', filepath])
+  }
+  return spawnDetached('xdg-open', [dirname(filepath)])
+}
+
+/** Resolve a generated image path and reject path traversal. */
+function resolveGeneratedImagePath(workspaceId: string | null, filename: string): string | null {
+  if (basename(filename) !== filename || filename === '.' || filename === '..') return null
+
+  const workspaceDir = resolve(dirname(getImagePath(workspaceId, '__path_probe__')))
+  const filepath = resolve(getImagePath(workspaceId, filename))
+  const relativePath = relative(workspaceDir, filepath)
+
+  if (!relativePath || relativePath.startsWith('..') || isAbsolute(relativePath)) return null
+  return filepath
 }
 
 // ── Background generation ──────────────────────────────────────────────
@@ -251,6 +293,43 @@ export function apiPlugin(): Plugin {
           : 'image/png'
         res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'public, max-age=31536000, immutable' })
         createReadStream(filepath).pipe(res)
+      })
+
+      // POST /api/open-folder -- open generated image in the OS file manager
+      server.middlewares.use('/api/open-folder', async (req: IncomingMessage, res: ServerResponse, next) => {
+        if (req.method !== 'POST') return next()
+
+        const body = await readBody(req)
+        const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId : null
+        const filename = typeof body.filename === 'string' ? body.filename : ''
+
+        if (!filename) {
+          json(res, 400, { error: 'filename is required' })
+          return
+        }
+        if (workspaceId && (workspaceId.includes('/') || workspaceId.includes('\\') || workspaceId.includes('..'))) {
+          json(res, 400, { error: 'Invalid workspaceId' })
+          return
+        }
+        const filepath = resolveGeneratedImagePath(workspaceId, filename)
+        if (!filepath) {
+          json(res, 400, { error: 'Invalid filename' })
+          return
+        }
+
+        if (!existsSync(filepath)) {
+          json(res, 404, { error: 'Image not found' })
+          return
+        }
+
+        try {
+          await openInFileManager(filepath)
+          console.log(`[storage] Opened folder for ${filename}`)
+          json(res, 200, { ok: true })
+        } catch (error) {
+          console.error(`[storage] Failed to open folder for ${filename}:`, error)
+          json(res, 500, { error: 'Failed to open folder' })
+        }
       })
 
       // POST /api/generate — accept job and return immediately

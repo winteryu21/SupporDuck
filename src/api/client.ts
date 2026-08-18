@@ -115,6 +115,24 @@ export type HistoryEntry = {
 }
 
 /**
+ * Open the generated image in the OS file manager.
+ */
+export async function apiOpenImageFolder(
+  workspaceId: string | null,
+  filename: string,
+): Promise<void> {
+  const res = await fetch('/api/open-folder', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workspaceId, filename }),
+  })
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({ error: 'Failed to open folder' })) as ErrorResponse
+    throw new Error(data.error || 'Failed to open folder')
+  }
+}
+
+/**
  * Load generation history for a workspace.
  */
 export async function apiLoadHistory(workspaceId: string | null): Promise<HistoryEntry[]> {

@@ -1,7 +1,8 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
+import { FolderOpen } from 'lucide-react'
 import { useRequestStore, type RequestItem, type GalleryView } from '../../stores/useRequestStore.ts'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
-import { getImageUrl, type GeneratedImage } from '../../api/client.ts'
+import { apiOpenImageFolder, getImageUrl, type GeneratedImage } from '../../api/client.ts'
 import { ImageInfoPanel } from './ImageInfoPanel.tsx'
 import styles from './ImageCanvas.module.css'
 
@@ -77,6 +78,30 @@ function GalleryImageViewer({ view }: { view: GalleryView }) {
   const format = params.outputCompression !== undefined ? 'JPEG' : 'PNG'
   const viewportRef = useRef<HTMLDivElement>(null)
   const [showInfo, setShowInfo] = useState(false)
+  const [openingFolder, setOpeningFolder] = useState(false)
+  const [folderNotice, setFolderNotice] = useState<{ message: string; error: boolean } | null>(null)
+
+  const handleOpenFolder = useCallback(async () => {
+    setOpeningFolder(true)
+    setFolderNotice(null)
+    try {
+      await apiOpenImageFolder(view.workspaceId, view.filename)
+      setFolderNotice({ message: 'Opened in file manager', error: false })
+    } catch (error) {
+      setFolderNotice({
+        message: error instanceof Error ? error.message : 'Failed to open folder',
+        error: true,
+      })
+    } finally {
+      setOpeningFolder(false)
+    }
+  }, [view.filename, view.workspaceId])
+
+  useEffect(() => {
+    if (!folderNotice) return
+    const timer = window.setTimeout(() => setFolderNotice(null), 3000)
+    return () => window.clearTimeout(timer)
+  }, [folderNotice])
 
   // Wheel navigation: scroll up/down → prev/next gallery image
   useEffect(() => {
@@ -94,7 +119,18 @@ function GalleryImageViewer({ view }: { view: GalleryView }) {
   return (
     <div className={styles.canvas}>
       <div className={styles.toolbar}>
-        <span className={styles.imageCounter}>Gallery</span>
+        <div className={styles.toolbarContext}>
+          <span className={styles.imageCounter}>Gallery</span>
+          {folderNotice && (
+            <span
+              className={`${styles.toolbarStatus} ${folderNotice.error ? styles.toolbarStatusError : ''}`}
+              role={folderNotice.error ? 'alert' : 'status'}
+              aria-live="polite"
+            >
+              {folderNotice.message}
+            </span>
+          )}
+        </div>
         <div className={styles.toolbarActions}>
           <button className={styles.toolbarBtn} onClick={() => {
             const a = document.createElement('a')
@@ -104,6 +140,16 @@ function GalleryImageViewer({ view }: { view: GalleryView }) {
             a.click()
             document.body.removeChild(a)
           }} title="Download">⬇</button>
+          <button
+            className={styles.toolbarBtn}
+            onClick={() => { void handleOpenFolder() }}
+            title="Open folder"
+            type="button"
+            aria-label="Open containing folder"
+            disabled={openingFolder}
+          >
+            <FolderOpen size={17} strokeWidth={1.8} aria-hidden="true" />
+          </button>
           <button className={styles.toolbarBtn} onClick={() => setShowInfo(!showInfo)} title="Image Info">
             ℹ
           </button>
