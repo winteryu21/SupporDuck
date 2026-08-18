@@ -147,7 +147,7 @@ describe('integrated OAuth Responses generation', () => {
       moderation: 'low',
       background: 'opaque',
     }])
-    expect(payload.tool_choice).toBe('auto')
+    expect(payload.tool_choice).toBe('required')
     expect(JSON.stringify(payload)).not.toMatch(/web_search|gpt-image|output_format|compression|"n"/)
   })
 

@@ -42,7 +42,7 @@ src/
 │   ├── job-repository.ts   # SQLite job/item persistence
 │   ├── job-runner.ts       # Fair scheduling, cancellation, retry
 │   ├── oauth-proxy.ts      # Adopt or start pinned OAuth proxy
-│   ├── oauth-transport.ts  # Raw Codex OAuth Responses transport
+│   ├── oauth-transport.ts  # Standard Responses transport over Codex OAuth
 │   ├── prompts.ts          # Versioned Preserve/Adaptive instructions
 │   └── api-plugin.ts       # HTTP routes + runtime composition
 ├── shared/           # Runtime schemas and client/server contracts
@@ -94,9 +94,12 @@ responsive layouts. Required verification commands are `npm run lint`,
 - **Do NOT create a separate server process.** Everything runs in Vite's dev server.
 - **Do NOT use `require()` or CommonJS.** The project is ESM-only.
 - **Do NOT hardcode ports.** Use `constants.ts`.
-- **Do NOT send hosted Responses tools through the proxy's compatibility
-  adapter.** It strips them. Preserve and Adaptive must use the pinned
-  `@openai-oauth/core` transport in `oauth-transport.ts`.
+- **Do NOT send hosted Responses tools through the proxy or the generic
+  `createOpenAIOAuthTransport` compatibility adapter.** Responses Lite models
+  rewrite them as `additional_tools`, preventing hosted image generation.
+  Preserve and Adaptive use the narrow standard-tool transport in
+  `oauth-transport.ts`; OAuth credentials and token refresh still come from the
+  pinned packages.
 - **Do NOT send `moderation` to ChatGPT OAuth Images.** Direct moderation is
   provider-controlled. `low | auto` applies only to the Responses image tool.
 - **Do NOT send upstream `n`.** Image count is implemented as separate durable

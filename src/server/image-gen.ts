@@ -259,7 +259,7 @@ export function buildResponsesImagePayload(
       moderation: request.moderation,
       ...(request.background === 'auto' ? {} : { background: request.background }),
     }],
-    tool_choice: 'auto',
+    tool_choice: 'required',
     stream: false,
   }
 }
