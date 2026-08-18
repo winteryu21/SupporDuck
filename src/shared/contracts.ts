@@ -16,8 +16,12 @@ export type JobStatus = z.infer<typeof jobStatusSchema>
 export const IMAGE_FORMATS = ['png', 'jpeg', 'webp'] as const
 export type ImageFormat = (typeof IMAGE_FORMATS)[number]
 
-export const DEFAULT_TEXT_MODEL = 'gpt-5.6-terra'
-export const DEFAULT_IMAGE_MODEL = 'gpt-image-2'
+export const PROMPT_MODES = ['faithful', 'assisted'] as const
+export type PromptMode = (typeof PROMPT_MODES)[number]
+
+export const DEFAULT_ORCHESTRATOR_MODEL = 'gpt-5.6-terra'
+export const DEFAULT_TEXT_MODEL = DEFAULT_ORCHESTRATOR_MODEL
+export const PIPELINE_VERSION = 'oauth-responses-v1'
 export const MAX_AUTO_RETRIES = 4
 export const MAX_IMAGES_PER_JOB = 8
 
@@ -27,7 +31,7 @@ export type SizeValidation = {
   error: string | null
 }
 
-/** Validate the flexible gpt-image-2 size contract documented by OpenAI. */
+/** Validate the flexible GPT Image size contract documented by OpenAI. */
 export function validateImageSize(size: string): SizeValidation {
   if (size === 'auto') return { width: 0, height: 0, error: null }
 
@@ -63,37 +67,49 @@ const safeIdSchema = z.string().max(128).regex(/^[A-Za-z0-9_-]+$/)
 const sizeSchema = z.string().refine((value) => validateImageSize(value).error === null, {
   message: 'Invalid image size',
 })
+const preservedPromptSchema = z.string().max(30_000).refine((value) => value.trim().length > 0, {
+  message: 'Prompt cannot be blank',
+})
 
 export const generateRequestSchema = z.object({
-  prompt: z.string().trim().min(1).max(30_000),
+  prompt: preservedPromptSchema,
+  approvedPrompt: preservedPromptSchema,
+  enhancedPrompt: preservedPromptSchema.nullable().optional().default(null),
+  promptMode: z.enum(PROMPT_MODES).default('faithful'),
+  orchestratorModel: z.string().trim().min(1).max(128).default(DEFAULT_ORCHESTRATOR_MODEL),
   quality: z.enum(['auto', 'low', 'medium', 'high']).default('auto'),
   size: sizeSchema.default('auto'),
   format: z.enum(IMAGE_FORMATS).default('png'),
-  moderation: z.enum(['auto', 'low']).default('auto'),
-  model: z.string().trim().min(1).max(128).default(DEFAULT_TEXT_MODEL),
-  imageModel: z.string().trim().min(1).max(128).default(DEFAULT_IMAGE_MODEL),
-  mode: z.enum(['auto', 'direct']).default('auto'),
+  moderation: z.enum(['auto', 'low']).default('low'),
   references: z.array(z.string().min(1).max(30_000_000)).max(5).default([]),
-  background: z.enum(['auto', 'opaque', 'transparent']).default('auto'),
-  outputCompression: z.number().int().min(0).max(100).optional(),
+  background: z.enum(['auto', 'opaque']).default('auto'),
+  encodingQuality: z.number().int().min(0).max(100).optional(),
   n: z.number().int().min(1).max(MAX_IMAGES_PER_JOB).default(1),
   workspaceId: safeIdSchema.nullable().default(null),
   requestId: safeIdSchema.optional(),
   useQualityGuide: z.boolean().default(false),
   useStyleGuide: z.boolean().default(false),
+  pipelineVersion: z.literal(PIPELINE_VERSION).default(PIPELINE_VERSION),
 }).superRefine((request, ctx) => {
-  if (request.imageModel === DEFAULT_IMAGE_MODEL && request.background === 'transparent') {
+  if (request.promptMode === 'faithful' && request.approvedPrompt !== request.prompt) {
     ctx.addIssue({
       code: 'custom',
-      path: ['background'],
-      message: 'gpt-image-2 does not support transparent backgrounds',
+      path: ['approvedPrompt'],
+      message: 'Faithful mode requires the original prompt unchanged',
     })
   }
-  if (request.format === 'png' && request.outputCompression !== undefined) {
+  if (request.promptMode === 'assisted' && !request.enhancedPrompt) {
     ctx.addIssue({
       code: 'custom',
-      path: ['outputCompression'],
-      message: 'Output compression is only supported for JPEG and WebP',
+      path: ['enhancedPrompt'],
+      message: 'Assisted mode requires a reviewed enhanced prompt',
+    })
+  }
+  if (request.format === 'png' && request.encodingQuality !== undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['encodingQuality'],
+      message: 'Encoding quality is only supported for JPEG and WebP',
     })
   }
 })
@@ -103,6 +119,21 @@ export type NormalizedGenerateRequest = z.output<typeof generateRequestSchema>
 
 export type PublicGenerateRequest = Omit<NormalizedGenerateRequest, 'references'> & {
   referenceCount: number
+}
+
+export const enhancePromptRequestSchema = z.object({
+  prompt: preservedPromptSchema,
+  orchestratorModel: z.string().trim().min(1).max(128).default(DEFAULT_ORCHESTRATOR_MODEL),
+  useQualityGuide: z.boolean().default(false),
+  useStyleGuide: z.boolean().default(false),
+})
+
+export type EnhancePromptRequest = z.input<typeof enhancePromptRequestSchema>
+export type NormalizedEnhancePromptRequest = z.output<typeof enhancePromptRequestSchema>
+
+export type EnhancePromptResponse = {
+  enhancedPrompt: string
+  orchestratorModel: string
 }
 
 export type GeneratedImage = {
@@ -171,16 +202,19 @@ export type JobsResponse = {
 }
 
 export type CapabilitiesResponse = {
-  textModels: string[]
-  imageModels: string[]
+  orchestratorModels: string[]
   defaults: {
-    textModel: string
-    imageModel: string
+    orchestratorModel: string | null
+  }
+  imageBackend: {
+    type: 'managed'
+    label: 'Managed by OpenAI'
   }
   image: {
     formats: ImageFormat[]
     qualities: Array<'auto' | 'low' | 'medium' | 'high'>
     backgrounds: Array<'auto' | 'opaque'>
+    moderation: Array<'low' | 'auto'>
     maxImages: number
     size: {
       maxEdge: number

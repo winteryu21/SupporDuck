@@ -62,6 +62,10 @@ export class JobRunner {
     if (this.running) return
     this.running = true
     this.stopping = false
+    const pipelineChanged = this.repository.interruptLegacyPipelineItems()
+    if (pipelineChanged > 0) {
+      console.log(`[queue] Interrupted ${pipelineChanged} legacy pipeline item(s)`)
+    }
     const interrupted = this.repository.interruptRunningItems()
     if (interrupted > 0) console.log(`[queue] Marked ${interrupted} interrupted item(s) after restart`)
     this.wake()

@@ -1,3 +1,4 @@
+import { Minus, Plus } from 'lucide-react'
 import { useParamStore, PARAM_OPTIONS, validateCustomSize } from '../../stores/useParamStore.ts'
 import styles from './ParamPanel.module.css'
 
@@ -101,16 +102,10 @@ export function ParamPanel() {
           value={params.background}
           onChange={(e) => setParam('background', e.target.value as typeof params.background)}
         >
-          {params.background === 'transparent' && (
-            <option value="transparent" disabled>Transparent (not supported by gpt-image-2)</option>
-          )}
           {PARAM_OPTIONS.background.map((o) => (
             <option key={o.value} value={o.value}>{o.label}</option>
           ))}
         </select>
-        {params.background === 'transparent' && (
-          <p className={styles.sizeError}>Choose Auto or Opaque before generating.</p>
-        )}
       </div>
 
       {/* Moderation */}
@@ -129,18 +124,21 @@ export function ParamPanel() {
       </div>
 
       {/* Mode */}
-      <div className={styles.field}>
-        <label className={styles.label} htmlFor="param-mode">Mode</label>
-        <select
-          id="param-mode"
-          className={styles.select}
-          value={params.mode}
-          onChange={(e) => setParam('mode', e.target.value as 'auto' | 'direct')}
-        >
-          {PARAM_OPTIONS.mode.map((o) => (
-            <option key={o.value} value={o.value}>{o.label}</option>
+      <div className={`${styles.field} ${styles.fieldFull}`}>
+        <span className={styles.label}>Mode</span>
+        <div className={styles.segmented} role="group" aria-label="Prompt mode">
+          {PARAM_OPTIONS.mode.map((option) => (
+            <button
+              key={option.value}
+              className={`${styles.segment} ${params.promptMode === option.value ? styles.segmentActive : ''}`}
+              type="button"
+              aria-pressed={params.promptMode === option.value}
+              onClick={() => setParam('promptMode', option.value)}
+            >
+              {option.label}
+            </button>
           ))}
-        </select>
+        </div>
       </div>
 
       {/* Count */}
@@ -152,8 +150,10 @@ export function ParamPanel() {
             type="button"
             disabled={params.n <= 1}
             onClick={() => setParam('n', Math.max(1, params.n - 1))}
+            aria-label="Decrease image count"
+            title="Decrease image count"
           >
-            −
+            <Minus size={15} aria-hidden="true" />
           </button>
           <span className={styles.counterValue}>{params.n}</span>
           <button
@@ -161,8 +161,10 @@ export function ParamPanel() {
             type="button"
             disabled={params.n >= 8}
             onClick={() => setParam('n', Math.min(8, params.n + 1))}
+            aria-label="Increase image count"
+            title="Increase image count"
           >
-            +
+            <Plus size={15} aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -171,7 +173,7 @@ export function ParamPanel() {
       {showCompression && (
         <div className={`${styles.field} ${styles.fieldFull}`}>
           <label className={styles.label} htmlFor="param-compression">
-            Compression ({params.outputCompression}%)
+            Encoding quality ({params.encodingQuality}%)
           </label>
           <input
             id="param-compression"
@@ -179,32 +181,34 @@ export function ParamPanel() {
             type="range"
             min={25}
             max={100}
-            value={params.outputCompression}
-            onChange={(e) => setParam('outputCompression', Number(e.target.value))}
+            value={params.encodingQuality}
+            onChange={(e) => setParam('encodingQuality', Number(e.target.value))}
           />
         </div>
       )}
 
-      {/* Developer prompt add-ons */}
-      <div className={`${styles.field} ${styles.fieldFull}`}>
-        <label className={styles.label}>Developer Guides</label>
-        <label className={styles.checkRow}>
-          <input
-            type="checkbox"
-            checked={params.useQualityGuide}
-            onChange={(e) => setParam('useQualityGuide', e.target.checked)}
-          />
-          <span>Quality Guide</span>
-        </label>
-        <label className={styles.checkRow}>
-          <input
-            type="checkbox"
-            checked={params.useStyleGuide}
-            onChange={(e) => setParam('useStyleGuide', e.target.checked)}
-          />
-          <span>Style Guide</span>
-        </label>
-      </div>
+      {/* Assisted prompt add-ons */}
+      {params.promptMode === 'assisted' && (
+        <div className={`${styles.field} ${styles.fieldFull}`}>
+          <span className={styles.label}>Enhancement guides</span>
+          <label className={styles.checkRow}>
+            <input
+              type="checkbox"
+              checked={params.useQualityGuide}
+              onChange={(e) => setParam('useQualityGuide', e.target.checked)}
+            />
+            <span>Quality Guide</span>
+          </label>
+          <label className={styles.checkRow}>
+            <input
+              type="checkbox"
+              checked={params.useStyleGuide}
+              onChange={(e) => setParam('useStyleGuide', e.target.checked)}
+            />
+            <span>Style Guide</span>
+          </label>
+        </div>
+      )}
 
       {/* Reset */}
       <div className={`${styles.field} ${styles.fieldFull}`}>

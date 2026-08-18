@@ -10,6 +10,7 @@ export type ErrorCode =
   | 'TIMEOUT'
   | 'OAUTH_UNAVAILABLE'
   | 'UPSTREAM_5XX'
+  | 'EMPTY_RESPONSE'
   | 'CANCELLED'
   | 'UNKNOWN'
 
@@ -112,6 +113,10 @@ export function classifyError(error: unknown): ClassifiedError {
     msg.includes('safety refusal') || msg.includes('refused by safety')
   ) {
     return result('SAFETY_REFUSAL', 422, 'Image generation blocked by safety controls.', false, null)
+  }
+
+  if (code === 'empty_response') {
+    return result('EMPTY_RESPONSE', 502, 'OpenAI returned no generated image.', false, null)
   }
 
   if (details.status === 429 || code.includes('rate_limit') || msg.includes('rate limit')) {

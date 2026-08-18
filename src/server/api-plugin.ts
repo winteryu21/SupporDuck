@@ -5,8 +5,7 @@ import { spawn } from 'child_process'
 import { basename, dirname, isAbsolute, relative, resolve } from 'path'
 import { z } from 'zod'
 import {
-  DEFAULT_IMAGE_MODEL,
-  DEFAULT_TEXT_MODEL,
+  DEFAULT_ORCHESTRATOR_MODEL,
   IMAGE_FORMATS,
   MAX_IMAGES_PER_JOB,
   generateRequestSchema,
@@ -14,7 +13,6 @@ import {
   type ErrorResponse,
   type HealthResponse,
   type JobsResponse,
-  type NormalizedGenerateRequest,
 } from '../shared/contracts.ts'
 import {
   getImagePath,
@@ -36,11 +34,6 @@ import { OAUTH_PROXY_PORT } from './constants.ts'
 
 const MAX_BODY_BYTES = 160 * 1024 * 1024
 const MAX_CONCURRENT = 3
-const FALLBACK_TEXT_MODELS = [
-  DEFAULT_TEXT_MODEL,
-  'gpt-5.6-sol',
-  'gpt-5.6-luna',
-]
 const legacyImportSchema = z.object({
   jobs: z.array(z.object({
     id: z.string().max(128).regex(/^[A-Za-z0-9_-]+$/),
@@ -188,30 +181,31 @@ function decodePathPart(value: string): string {
   }
 }
 
-async function readCapabilities(): Promise<CapabilitiesResponse> {
-  const reported = await getOAuthModels()
-  const reportedImageModels = reported.filter((model) => model.startsWith('gpt-image-'))
-  const reportedTextModels = reported.filter((model) => (
-    model.startsWith('gpt-') && !model.startsWith('gpt-image-')
-  ))
-  const textModels = reportedTextModels.length > 0
-    ? [...new Set(reportedTextModels)]
-    : FALLBACK_TEXT_MODELS
-  const imageModels = reportedImageModels.length > 0
-    ? [...new Set(reportedImageModels)]
-    : [DEFAULT_IMAGE_MODEL]
+export function buildCapabilities(reported: string[]): CapabilitiesResponse {
+  const priority = (model: string): number => {
+    if (model.endsWith('-terra')) return 0
+    if (model.endsWith('-sol')) return 1
+    if (model.endsWith('-luna')) return 2
+    return 3
+  }
+  const orchestratorModels = [...new Set(
+    reported.filter((model) => !model.startsWith('gpt-image-')),
+  )].sort((left, right) => priority(left) - priority(right))
+  const defaultModel = orchestratorModels.includes(DEFAULT_ORCHESTRATOR_MODEL)
+    ? DEFAULT_ORCHESTRATOR_MODEL
+    : orchestratorModels[0] ?? null
 
   return {
-    textModels,
-    imageModels,
+    orchestratorModels,
     defaults: {
-      textModel: textModels.includes(DEFAULT_TEXT_MODEL) ? DEFAULT_TEXT_MODEL : textModels[0],
-      imageModel: imageModels.includes(DEFAULT_IMAGE_MODEL) ? DEFAULT_IMAGE_MODEL : imageModels[0],
+      orchestratorModel: defaultModel,
     },
+    imageBackend: { type: 'managed', label: 'Managed by OpenAI' },
     image: {
       formats: [...IMAGE_FORMATS],
       qualities: ['auto', 'low', 'medium', 'high'],
       backgrounds: ['auto', 'opaque'],
+      moderation: ['low', 'auto'],
       maxImages: MAX_IMAGES_PER_JOB,
       size: {
         maxEdge: 3840,
@@ -224,17 +218,21 @@ async function readCapabilities(): Promise<CapabilitiesResponse> {
   }
 }
 
-function applyCapabilityFallbacks(
-  request: NormalizedGenerateRequest,
+async function readCapabilities(): Promise<CapabilitiesResponse> {
+  return buildCapabilities(await getOAuthModels())
+}
+
+function assertSupportedOrchestrator(
+  model: string,
   capabilities: CapabilitiesResponse,
-): NormalizedGenerateRequest {
-  const model = request.model === 'auto' || !capabilities.textModels.includes(request.model)
-    ? capabilities.defaults.textModel
-    : request.model
-  const imageModel = request.imageModel === 'auto' || !capabilities.imageModels.includes(request.imageModel)
-    ? capabilities.defaults.imageModel
-    : request.imageModel
-  return { ...request, model, imageModel }
+): void {
+  if (!capabilities.orchestratorModels.includes(model)) {
+    throw new HttpError(
+      400,
+      'UNSUPPORTED_ORCHESTRATOR_MODEL',
+      `${model} is not available from the OAuth proxy`,
+    )
+  }
 }
 
 function serveFile(
@@ -321,8 +319,8 @@ export async function handleApiRoute(
     }
 
     const capabilities = await (options.capabilities ?? readCapabilities)()
-    const request = applyCapabilityFallbacks(parsed.data, capabilities)
-    const job = repository.createJob(request)
+    assertSupportedOrchestrator(parsed.data.orchestratorModel, capabilities)
+    const job = repository.createJob(parsed.data)
     runner.wake()
     json(res, 202, { jobId: job.id })
     return true
@@ -471,7 +469,7 @@ export function apiPlugin(): Plugin {
 
     configureServer(server) {
       const repository = new JobRepository()
-      const generation = new GenerationService(repository)
+      const generation = new GenerationService()
       const runner = new JobRunner(
         repository,
         (item, signal) => generation.execute(item, signal),

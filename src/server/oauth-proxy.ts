@@ -48,13 +48,19 @@ async function loadModels(): Promise<string[]> {
   }
 }
 
-/** Verify that an existing proxy supports the v2 image routes without generating an image. */
-async function probeExistingProxy(): Promise<{ compatible: boolean; present: boolean; models: string[] }> {
+/** Verify health, model discovery, and the Responses route without generating content. */
+async function probeExistingProxy(
+  checkResponsesRoute = true,
+): Promise<{ compatible: boolean; present: boolean; models: string[] }> {
   try {
     const health = await fetchWithTimeout(`${OAUTH_PROXY_URL}/health`)
     if (!health.ok) return { compatible: false, present: true, models: [] }
 
-    const routeProbe = await fetchWithTimeout(`${OAUTH_PROXY_URL}/v1/images/generations`, {
+    const models = await loadModels()
+    if (models.length === 0) return { compatible: false, present: true, models: [] }
+    if (!checkResponsesRoute) return { compatible: true, present: true, models }
+
+    const routeProbe = await fetchWithTimeout(`${OAUTH_PROXY_URL}/v1/responses`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: '{}',
@@ -64,7 +70,7 @@ async function probeExistingProxy(): Promise<{ compatible: boolean; present: boo
     return {
       compatible: !routeMissing,
       present: true,
-      models: routeMissing ? [] : await loadModels(),
+      models: routeMissing ? [] : models,
     }
   } catch {
     return { compatible: false, present: false, models: [] }
@@ -148,7 +154,7 @@ export async function ensureOAuthReady(): Promise<OAuthStatus> {
   if (!status.ready) return startOAuthProxy()
   if (Date.now() - lastProbeAt < PROBE_CACHE_MS) return status
 
-  const probe = await probeExistingProxy()
+  const probe = await probeExistingProxy(false)
   lastProbeAt = Date.now()
   if (probe.compatible) {
     status = { ...status, ready: true, error: null, models: probe.models }

@@ -100,6 +100,21 @@
   border-color: var(--accent-solid);
 }
 
+.managedBackend {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  padding: var(--space-1) var(--space-2);
+  overflow: hidden;
+  color: var(--text-secondary);
+  background: var(--surface-1);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ── Scrollable sections ── */
 .sections {
   flex: 1;

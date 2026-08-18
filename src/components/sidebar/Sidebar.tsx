@@ -143,9 +143,8 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
   const customHeight = useParamStore((state) => state.customHeight)
   const format = useParamStore((state) => state.format)
   const background = useParamStore((state) => state.background)
-  const mode = useParamStore((state) => state.mode)
-  const model = useParamStore((state) => state.model)
-  const imageModel = useParamStore((state) => state.imageModel)
+  const promptMode = useParamStore((state) => state.promptMode)
+  const orchestratorModel = useParamStore((state) => state.orchestratorModel)
   const n = useParamStore((state) => state.n)
   const [prompt, setPrompt] = useState(() => (
     window.localStorage.getItem(`supporduck-draft:${workspaceId ?? '_scratchpad'}`) ?? ''
@@ -156,23 +155,23 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
   const customSizeError = size === 'custom' ? validateCustomSize(customWidth, customHeight) : null
   const capabilityError = useMemo(() => {
     if (!capabilities) return null
-    if (mode === 'auto' && !capabilities.textModels.includes(model)) {
-      return `${model} is not available for prompt enhancement.`
+    if (!capabilities.orchestratorModels.includes(orchestratorModel)) {
+      return `${orchestratorModel} is not available from the OAuth proxy.`
     }
-    if (!capabilities.imageModels.includes(imageModel)) return `${imageModel} is not available for image generation.`
     if (!capabilities.image.formats.includes(format)) return `${format.toUpperCase()} is not supported by this image model.`
     if (!capabilities.image.backgrounds.includes(background as 'auto' | 'opaque')) {
-      return `${background} background is not supported by ${imageModel}.`
+      return `${background} background is not supported by the managed image backend.`
     }
+    if (promptMode === 'assisted') return 'Assisted mode requires prompt review before queueing.'
     return null
-  }, [background, capabilities, format, imageModel, mode, model])
+  }, [background, capabilities, format, orchestratorModel, promptMode])
   const healthError = health && !health.ok
     ? health.oauth.error ?? 'OAuth proxy is unavailable.'
     : null
   const validationError = customSizeError ?? capabilityError ?? healthError
 
-  const textModels = capabilities?.textModels ?? PARAM_OPTIONS.model.map((option) => option.value)
-  const imageModels = capabilities?.imageModels ?? PARAM_OPTIONS.imageModel.map((option) => option.value)
+  const orchestratorModels = capabilities?.orchestratorModels
+    ?? PARAM_OPTIONS.orchestratorModel.map((option) => option.value)
 
   const handlePromptChange = (value: string) => {
     setPrompt(value)
@@ -188,19 +187,20 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
       size: resolvedSize,
       format: params.format,
       moderation: params.moderation,
-      mode: params.mode,
+      promptMode: params.promptMode,
+      approvedPrompt: prompt,
+      enhancedPrompt: null,
       background: params.background,
-      ...(needsCompression ? { outputCompression: params.outputCompression } : {}),
+      ...(needsCompression ? { encodingQuality: params.encodingQuality } : {}),
       ...(params.references.length > 0 ? { references: params.references } : {}),
       n: params.n,
-      model: params.model,
-      imageModel: params.imageModel,
+      orchestratorModel: params.orchestratorModel,
       useQualityGuide: params.useQualityGuide,
       useStyleGuide: params.useStyleGuide,
     }
     setSubmitting(true)
     try {
-      await addRequest(prompt.trim(), workspaceId, generateParams)
+      await addRequest(prompt, workspaceId, generateParams)
     } finally {
       setSubmitting(false)
     }
@@ -211,27 +211,20 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
       <div className={styles.modelSelects}>
         <label className={styles.compactField}>
           <span>Image</span>
-          <select
-            className={styles.modelSelect}
-            value={imageModel}
-            onChange={(event) => useParamStore.getState().setParam('imageModel', event.target.value)}
-            aria-label="Image model"
-          >
-            {!imageModels.includes(imageModel) && <option value={imageModel}>{imageModel} (unavailable)</option>}
-            {imageModels.map((value) => <option key={value} value={value}>{value}</option>)}
-          </select>
+          <span className={styles.managedBackend}>Managed by OpenAI</span>
         </label>
         <label className={styles.compactField}>
-          <span>Prompt</span>
+          <span>Orchestrator</span>
           <select
             className={styles.modelSelect}
-            value={model}
-            onChange={(event) => useParamStore.getState().setParam('model', event.target.value)}
-            aria-label="Prompt enhancement model"
-            disabled={mode === 'direct'}
+            value={orchestratorModel}
+            onChange={(event) => useParamStore.getState().setParam('orchestratorModel', event.target.value)}
+            aria-label="Orchestrator model"
           >
-            {!textModels.includes(model) && <option value={model}>{model} (unavailable)</option>}
-            {textModels.map((value) => <option key={value} value={value}>{value}</option>)}
+            {!orchestratorModels.includes(orchestratorModel) && (
+              <option value={orchestratorModel}>{orchestratorModel} (unavailable)</option>
+            )}
+            {orchestratorModels.map((value) => <option key={value} value={value}>{value}</option>)}
           </select>
         </label>
       </div>
@@ -249,7 +242,7 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
         }}
       />
       <p className={styles.paramSummary}>
-        {imageModel} · {resolvedSize.replace('x', '×')} · {quality} · {n} image{n === 1 ? '' : 's'}
+        Managed by OpenAI · {resolvedSize.replace('x', '×')} · {quality} · {n} image{n === 1 ? '' : 's'}
       </p>
       {validationError && <p className={styles.validationError}>{validationError}</p>}
       <button
@@ -259,7 +252,7 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
         disabled={!prompt.trim() || Boolean(validationError) || submitting}
       >
         {submitting && <LoaderCircle className={styles.generateSpinner} size={16} aria-hidden="true" />}
-        {submitting ? 'Queuing...' : 'Generate'}
+        {submitting ? 'Queuing...' : promptMode === 'assisted' ? 'Review & Generate' : 'Generate'}
       </button>
     </div>
   )

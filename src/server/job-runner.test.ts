@@ -4,7 +4,13 @@ import { JobRepository } from './job-repository.ts'
 import { JobRunner } from './job-runner.ts'
 
 function request(n: number) {
-  return generateRequestSchema.parse({ prompt: 'Runner test', n, background: 'opaque' })
+  return generateRequestSchema.parse({
+    prompt: 'Runner test',
+    approvedPrompt: 'Runner test',
+    promptMode: 'faithful',
+    n,
+    background: 'opaque',
+  })
 }
 
 function image(index: number): GeneratedImage {

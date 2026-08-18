@@ -2,18 +2,19 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createServer, type Server } from 'http'
 import type { AddressInfo } from 'net'
 import type { CapabilitiesResponse, GeneratedImage } from '../shared/contracts.ts'
-import { handleApiRoute } from './api-plugin.ts'
+import { buildCapabilities, handleApiRoute } from './api-plugin.ts'
 import { JobRepository } from './job-repository.ts'
 import { JobRunner } from './job-runner.ts'
 
 const capabilities: CapabilitiesResponse = {
-  textModels: ['gpt-5.6-terra'],
-  imageModels: ['gpt-image-2'],
-  defaults: { textModel: 'gpt-5.6-terra', imageModel: 'gpt-image-2' },
+  orchestratorModels: ['gpt-5.6-terra'],
+  defaults: { orchestratorModel: 'gpt-5.6-terra' },
+  imageBackend: { type: 'managed', label: 'Managed by OpenAI' },
   image: {
     formats: ['png', 'jpeg', 'webp'],
     qualities: ['auto', 'low', 'medium', 'high'],
     backgrounds: ['auto', 'opaque'],
+    moderation: ['low', 'auto'],
     maxImages: 8,
     size: {
       maxEdge: 3840,
@@ -69,6 +70,25 @@ async function startApi(): Promise<string> {
 }
 
 describe('durable job API', () => {
+  it('reports only provider orchestrators in Terra, Sol, Luna priority order', () => {
+    expect(buildCapabilities([
+      'gpt-5.5',
+      'gpt-5.6-luna',
+      'gpt-image-2',
+      'gpt-5.6-sol',
+      'gpt-5.6-terra',
+    ])).toMatchObject({
+      orchestratorModels: [
+        'gpt-5.6-terra',
+        'gpt-5.6-sol',
+        'gpt-5.6-luna',
+        'gpt-5.5',
+      ],
+      defaults: { orchestratorModel: 'gpt-5.6-terra' },
+      imageBackend: { type: 'managed' },
+    })
+  })
+
   it('creates, lists, cancels, retries, and removes a job', async () => {
     const baseUrl = await startApi()
     const createResponse = await fetch(`${baseUrl}/api/generate`, {
@@ -76,9 +96,9 @@ describe('durable job API', () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         prompt: 'A measured studio product photograph',
-        mode: 'direct',
-        model: 'gpt-5.6-terra',
-        imageModel: 'gpt-image-2',
+        approvedPrompt: 'A measured studio product photograph',
+        promptMode: 'faithful',
+        orchestratorModel: 'gpt-5.6-terra',
         size: '1024x1232',
         format: 'png',
         n: 2,
@@ -118,7 +138,12 @@ describe('durable job API', () => {
     const response = await fetch(`${baseUrl}/api/generate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: 'test', size: '1025x1232' }),
+      body: JSON.stringify({
+        prompt: 'test',
+        approvedPrompt: 'test',
+        promptMode: 'faithful',
+        size: '1025x1232',
+      }),
     })
     expect(response.status).toBe(400)
     const error = await response.json()

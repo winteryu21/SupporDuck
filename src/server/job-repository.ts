@@ -4,7 +4,10 @@ import { homedir } from 'os'
 import { dirname, join } from 'path'
 import { randomBytes } from 'crypto'
 import {
+  DEFAULT_ORCHESTRATOR_MODEL,
   MAX_AUTO_RETRIES,
+  PIPELINE_VERSION,
+  generateRequestSchema,
   type GeneratedImage,
   type GenerationJob,
   type GenerationJobItem,
@@ -60,7 +63,6 @@ export type ClaimedJobItem = {
   index: number
   attempt: number
   request: NormalizedGenerateRequest
-  preparedPrompt: string | null
 }
 
 export type ItemFailure = {
@@ -83,8 +85,60 @@ function createId(prefix: string): string {
   return `${prefix}_${Date.now()}_${randomBytes(3).toString('hex')}`
 }
 
-function parseRequest(raw: string): NormalizedGenerateRequest {
-  return JSON.parse(raw) as NormalizedGenerateRequest
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isCurrentPipeline(raw: string): boolean {
+  try {
+    const value = JSON.parse(raw) as unknown
+    return isRecord(value) && value.pipelineVersion === PIPELINE_VERSION
+  } catch {
+    return false
+  }
+}
+
+function stringValue(value: unknown, fallback: string): string {
+  return typeof value === 'string' && value.length > 0 ? value : fallback
+}
+
+/** Normalize persisted v1/v2 request JSON without rewriting the database row. */
+function parseRequest(raw: string, preparedPrompt: string | null = null): NormalizedGenerateRequest {
+  const value = JSON.parse(raw) as unknown
+  const current = generateRequestSchema.safeParse(value)
+  if (current.success) return current.data
+  if (!isRecord(value)) throw new Error('Stored generation request is invalid')
+
+  const prompt = stringValue(value.prompt, 'Legacy image request')
+  const promptMode = value.mode === 'direct' ? 'faithful' : 'assisted'
+  const enhancedPrompt = promptMode === 'assisted' ? preparedPrompt ?? prompt : null
+  const approvedPrompt = promptMode === 'assisted' ? enhancedPrompt ?? prompt : prompt
+  const rawBackground = value.background
+  const background = rawBackground === 'opaque' ? 'opaque' : 'auto'
+  const format = value.format === 'jpeg' || value.format === 'webp' ? value.format : 'png'
+
+  return generateRequestSchema.parse({
+    prompt,
+    approvedPrompt,
+    enhancedPrompt,
+    promptMode,
+    orchestratorModel: stringValue(value.model, DEFAULT_ORCHESTRATOR_MODEL),
+    quality: value.quality,
+    size: value.size,
+    format,
+    moderation: value.moderation,
+    references: Array.isArray(value.references) ? value.references : [],
+    background,
+    ...(format !== 'png' && typeof value.outputCompression === 'number'
+      ? { encodingQuality: value.outputCompression }
+      : {}),
+    n: value.n,
+    workspaceId: typeof value.workspaceId === 'string' ? value.workspaceId : null,
+    requestId: typeof value.requestId === 'string' ? value.requestId : undefined,
+    useQualityGuide: value.useQualityGuide === true,
+    useStyleGuide: value.useStyleGuide === true,
+    pipelineVersion: PIPELINE_VERSION,
+  })
 }
 
 function parseImage(raw: string | null): GeneratedImage | null {
@@ -227,7 +281,9 @@ export class JobRepository {
         id: input.id,
         workspaceId: request.workspaceId,
         prompt: request.prompt,
-        requestJson: JSON.stringify(request),
+        requestJson: JSON.stringify(request, (key, value) => (
+          key === 'pipelineVersion' ? undefined : value
+        )),
         status: input.status,
         createdAt,
         now,
@@ -297,10 +353,10 @@ export class JobRepository {
   }
 
   getRequest(jobId: string): NormalizedGenerateRequest | null {
-    const row = this.db.prepare<[{ id: string }], Pick<JobRow, 'request_json'>>(
-      'SELECT request_json FROM jobs WHERE id = @id',
+    const row = this.db.prepare<[{ id: string }], Pick<JobRow, 'request_json' | 'prepared_prompt'>>(
+      'SELECT request_json, prepared_prompt FROM jobs WHERE id = @id',
     ).get({ id: jobId })
-    return row ? parseRequest(row.request_json) : null
+    return row ? parseRequest(row.request_json, row.prepared_prompt) : null
   }
 
   getPreparedPrompt(jobId: string): string | null {
@@ -366,8 +422,7 @@ export class JobRepository {
         itemId: row.id,
         index: row.item_index,
         attempt: row.attempt + 1,
-        request: parseRequest(row.request_json),
-        preparedPrompt: row.prepared_prompt,
+        request: parseRequest(row.request_json, row.prepared_prompt),
       }
     })
     return claim()
@@ -476,7 +531,40 @@ export class JobRepository {
     return result.changes
   }
 
+  /** Stop active jobs created for the removed Images API pipeline. */
+  interruptLegacyPipelineItems(): number {
+    const rows = this.db.prepare<[], Pick<JobRow, 'id' | 'request_json'>>(`
+      SELECT id, request_json FROM jobs
+      WHERE status IN ('queued', 'running', 'retry_wait')
+    `).all()
+    const legacyJobIds = rows.filter((row) => !isCurrentPipeline(row.request_json)).map((row) => row.id)
+    if (legacyJobIds.length === 0) return 0
+
+    const now = Date.now()
+    let changed = 0
+    const interrupt = this.db.transaction(() => {
+      const update = this.db.prepare(`
+        UPDATE job_items
+        SET status = 'interrupted', completed_at = @now, updated_at = @now,
+            error = 'Generation pipeline changed; review the prompt before generating again',
+            error_code = 'PIPELINE_CHANGED', retryable = 0, next_retry_at = NULL
+        WHERE job_id = @jobId AND status IN ('queued', 'running', 'retry_wait')
+      `)
+      for (const jobId of legacyJobIds) {
+        changed += update.run({ jobId, now }).changes
+        this.recalculateJob(jobId, now)
+      }
+    })
+    interrupt()
+    return changed
+  }
+
   retryJob(jobId: string, scope: 'failed' | 'all'): GenerationJob | null {
+    const row = this.db.prepare<[{ id: string }], Pick<JobRow, 'request_json'>>(
+      'SELECT request_json FROM jobs WHERE id = @id',
+    ).get({ id: jobId })
+    if (!row || !isCurrentPipeline(row.request_json)) return null
+
     const source = this.getJob(jobId)
     const request = this.getRequest(jobId)
     if (!source || !request) return null
@@ -549,7 +637,7 @@ export class JobRepository {
     const itemRows = this.db.prepare<[{ jobId: string }], ItemRow>(`
       SELECT * FROM job_items WHERE job_id = @jobId ORDER BY item_index
     `).all({ jobId: row.id })
-    const request = parseRequest(row.request_json)
+    const request = parseRequest(row.request_json, row.prepared_prompt)
     const progress = emptyProgress(itemRows.length)
     const items: GenerationJobItem[] = itemRows.map((item): GenerationJobItem => {
       if (item.status === 'completed') progress.succeeded++

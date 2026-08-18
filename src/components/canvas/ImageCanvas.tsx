@@ -24,7 +24,8 @@ function formatDate(timestamp: number): string {
 }
 
 function modeLabel(mode?: string): string {
-  return mode === 'direct' ? 'Direct (as-is)' : 'Auto'
+  if (mode === 'faithful' || mode === 'direct') return 'Faithful'
+  return 'Assisted'
 }
 
 function jobParams(job: RequestItem): GenerateParams {
@@ -33,11 +34,12 @@ function jobParams(job: RequestItem): GenerateParams {
     size: job.request.size,
     format: job.request.format,
     moderation: job.request.moderation,
-    model: job.request.model,
-    imageModel: job.request.imageModel,
-    mode: job.request.mode,
+    approvedPrompt: job.request.approvedPrompt,
+    enhancedPrompt: job.request.enhancedPrompt,
+    promptMode: job.request.promptMode,
+    orchestratorModel: job.request.orchestratorModel,
     background: job.request.background,
-    outputCompression: job.request.outputCompression,
+    encodingQuality: job.request.encodingQuality,
     n: job.request.n,
     useQualityGuide: job.request.useQualityGuide,
     useStyleGuide: job.request.useStyleGuide,
@@ -119,7 +121,7 @@ function JobViewer({ job }: { job: RequestItem }) {
             {status}
           </span>
         </div>
-        <span className={styles.jobModel}>{job.request.imageModel} · {job.request.size.replace('x', '×')}</span>
+        <span className={styles.jobModel}>Managed by OpenAI · {job.request.size.replace('x', '×')}</span>
       </div>
       <div className={styles.jobViewport}>
         <div className={styles.jobHeader}>
@@ -307,7 +309,7 @@ function GalleryImageViewer({ view }: { view: GalleryView }) {
           <MetaSep />
           <MetaChip label="Quality" value={view.params.quality ?? 'auto'} />
           <MetaSep />
-          <MetaChip label="Mode" value={modeLabel(view.params.mode)} />
+          <MetaChip label="Mode" value={modeLabel(view.params.promptMode)} />
           <MetaSep />
           <MetaChip label="Generated" value={formatDate(view.createdAt)} />
         </div>

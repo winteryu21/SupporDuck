@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import Database from 'better-sqlite3'
 import { existsSync, unlinkSync } from 'fs'
 import { randomUUID } from 'crypto'
 import { join } from 'path'
@@ -8,6 +9,8 @@ import { JobRepository } from './job-repository.ts'
 function request(overrides: Record<string, unknown> = {}) {
   return generateRequestSchema.parse({
     prompt: 'A test image',
+    approvedPrompt: 'A test image',
+    promptMode: 'faithful',
     n: 2,
     background: 'opaque',
     ...overrides,
@@ -119,6 +122,46 @@ describe('JobRepository', () => {
         progress: { interrupted: 1 },
       })
       secondProcess.close()
+    } finally {
+      for (const suffix of ['', '-wal', '-shm']) {
+        const path = `${databasePath}${suffix}`
+        if (existsSync(path)) unlinkSync(path)
+      }
+    }
+  })
+
+  it('interrupts nonterminal jobs from the removed Images pipeline', () => {
+    const databasePath = join(process.cwd(), 'node_modules', '.tmp', `jobs-${randomUUID()}.sqlite`)
+    try {
+      new JobRepository(databasePath).close()
+      const database = new Database(databasePath)
+      const now = Date.now()
+      database.prepare(`
+        INSERT INTO jobs (
+          id, workspace_id, prompt, request_json, status, created_at, updated_at
+        ) VALUES (?, NULL, ?, ?, 'queued', ?, ?)
+      `).run('job_legacy_pipeline', 'Legacy prompt', JSON.stringify({
+        prompt: 'Legacy prompt',
+        mode: 'direct',
+        model: 'gpt-5.6-terra',
+        imageModel: 'gpt-image-2',
+        n: 1,
+      }), now, now)
+      database.prepare(`
+        INSERT INTO job_items (id, job_id, item_index, status, updated_at)
+        VALUES ('job_legacy_pipeline_item_0', 'job_legacy_pipeline', 0, 'queued', ?)
+      `).run(now)
+      database.close()
+
+      const repository = new JobRepository(databasePath)
+      expect(repository.interruptLegacyPipelineItems()).toBe(1)
+      expect(repository.getJob('job_legacy_pipeline')).toMatchObject({
+        status: 'interrupted',
+        errorCode: 'PIPELINE_CHANGED',
+        progress: { interrupted: 1 },
+      })
+      expect(repository.retryJob('job_legacy_pipeline', 'all')).toBeNull()
+      repository.close()
     } finally {
       for (const suffix of ['', '-wal', '-shm']) {
         const path = `${databasePath}${suffix}`

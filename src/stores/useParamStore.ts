@@ -1,10 +1,10 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import {
-  DEFAULT_IMAGE_MODEL,
-  DEFAULT_TEXT_MODEL,
+  DEFAULT_ORCHESTRATOR_MODEL,
   validateImageSize,
   type ImageFormat,
+  type PromptMode,
 } from '../shared/contracts.ts'
 
 /** Available option values for generation parameters. */
@@ -38,24 +38,21 @@ export const PARAM_OPTIONS = {
     { value: 'opaque', label: 'Opaque' },
   ],
   moderation: [
-    { value: 'auto', label: 'Auto' },
     { value: 'low', label: 'Low' },
+    { value: 'auto', label: 'Auto' },
   ],
   mode: [
-    { value: 'auto', label: 'Auto (enhanced)' },
-    { value: 'direct', label: 'Direct (as-is)' },
+    { value: 'faithful', label: 'Faithful' },
+    { value: 'assisted', label: 'Assisted' },
   ],
-  model: [
+  orchestratorModel: [
     { value: 'gpt-5.6-terra', label: 'gpt-5.6-terra' },
     { value: 'gpt-5.6-sol', label: 'gpt-5.6-sol' },
     { value: 'gpt-5.6-luna', label: 'gpt-5.6-luna' },
   ],
-  imageModel: [
-    { value: 'gpt-image-2', label: 'gpt-image-2' },
-  ],
 } as const
 
-/** Validate a custom size against the current gpt-image-2 size contract. */
+/** Validate a custom size against the current GPT Image size contract. */
 export function validateCustomSize(w: number, h: number): string | null {
   if (!Number.isInteger(w) || !Number.isInteger(h)) return 'Width and height must be integers'
   return validateImageSize(`${w}x${h}`).error
@@ -67,15 +64,14 @@ export type ParamState = {
   customWidth: number
   customHeight: number
   format: ImageFormat
-  background: 'auto' | 'opaque' | 'transparent'
+  background: 'auto' | 'opaque'
   moderation: 'auto' | 'low'
-  mode: 'auto' | 'direct'
-  model: string
-  imageModel: string
+  promptMode: PromptMode
+  orchestratorModel: string
   n: number
-  outputCompression: number
+  encodingQuality: number
   references: string[]
-  /** Developer prompt add-ons toggled by the user. */
+  /** Assisted prompt-enhancement add-ons toggled by the user. */
   useQualityGuide: boolean
   useStyleGuide: boolean
 
@@ -93,32 +89,68 @@ const DEFAULTS: Omit<ParamState, 'setParam' | 'resetAll'> = {
   customHeight: 1024,
   format: 'png',
   background: 'auto',
-  moderation: 'auto',
-  mode: 'auto',
-  model: DEFAULT_TEXT_MODEL,
-  imageModel: DEFAULT_IMAGE_MODEL,
+  moderation: 'low',
+  promptMode: 'faithful',
+  orchestratorModel: DEFAULT_ORCHESTRATOR_MODEL,
   n: 1,
-  outputCompression: 90,
+  encodingQuality: 90,
   references: [],
   useQualityGuide: false,
   useStyleGuide: false,
 }
 
-/**
- * Stores generation parameter selections.
- * Persisted to localStorage so settings survive page reloads.
- */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Translate persisted direct/auto parameters without changing prior moderation. */
+export function migratePersistedParams(
+  value: unknown,
+): Omit<ParamState, 'setParam' | 'resetAll'> {
+  if (!isRecord(value)) return { ...DEFAULTS }
+  const promptMode = value.promptMode === 'faithful' || value.promptMode === 'assisted'
+    ? value.promptMode
+    : value.mode === 'direct' ? 'faithful' : value.mode === 'auto' ? 'assisted' : undefined
+  const orchestratorModel = typeof value.orchestratorModel === 'string'
+    ? value.orchestratorModel
+    : typeof value.model === 'string' ? value.model : undefined
+  const encodingQuality = typeof value.encodingQuality === 'number'
+    ? value.encodingQuality
+    : typeof value.outputCompression === 'number' ? value.outputCompression : undefined
+
+  return {
+    ...DEFAULTS,
+    quality: value.quality === 'low' || value.quality === 'medium' || value.quality === 'high'
+      ? value.quality
+      : 'auto',
+    size: typeof value.size === 'string' ? value.size : DEFAULTS.size,
+    customWidth: typeof value.customWidth === 'number' ? value.customWidth : DEFAULTS.customWidth,
+    customHeight: typeof value.customHeight === 'number' ? value.customHeight : DEFAULTS.customHeight,
+    format: value.format === 'jpeg' || value.format === 'webp' ? value.format : 'png',
+    background: value.background === 'opaque' ? 'opaque' : 'auto',
+    moderation: value.moderation === 'auto' ? 'auto' : value.moderation === 'low' ? 'low' : 'low',
+    promptMode: promptMode ?? DEFAULTS.promptMode,
+    orchestratorModel: orchestratorModel ?? DEFAULTS.orchestratorModel,
+    n: typeof value.n === 'number' ? Math.min(8, Math.max(1, Math.trunc(value.n))) : DEFAULTS.n,
+    encodingQuality: encodingQuality ?? DEFAULTS.encodingQuality,
+    references: [],
+    useQualityGuide: value.useQualityGuide === true,
+    useStyleGuide: value.useStyleGuide === true,
+  }
+}
+
+/** Persistent generation controls; reference bytes intentionally remain transient. */
 export const useParamStore = create<ParamState>()(
   persist(
     (set) => ({
       ...DEFAULTS,
-
       setParam: (key, value) => set({ [key]: value }),
       resetAll: () => set(DEFAULTS),
     }),
     {
       name: 'supporduck-params',
-      // Persist only data fields. References contain base64 and are intentionally transient.
+      version: 2,
+      migrate: (persisted) => migratePersistedParams(persisted),
       partialize: (state) => ({
         quality: state.quality,
         size: state.size,
@@ -127,11 +159,10 @@ export const useParamStore = create<ParamState>()(
         format: state.format,
         background: state.background,
         moderation: state.moderation,
-        mode: state.mode,
-        model: state.model,
-        imageModel: state.imageModel,
+        promptMode: state.promptMode,
+        orchestratorModel: state.orchestratorModel,
         n: state.n,
-        outputCompression: state.outputCompression,
+        encodingQuality: state.encodingQuality,
         useQualityGuide: state.useQualityGuide,
         useStyleGuide: state.useStyleGuide,
       }),

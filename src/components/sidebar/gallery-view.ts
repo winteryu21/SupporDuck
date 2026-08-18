@@ -10,7 +10,7 @@ function format(value: string): NonNullable<GenerateParams['format']> {
 }
 
 function background(value: string | null): NonNullable<GenerateParams['background']> {
-  return value === 'opaque' || value === 'transparent' ? value : 'auto'
+  return value === 'opaque' ? value : 'auto'
 }
 
 export function entryToGalleryView(entry: HistoryEntry): GalleryView {
@@ -24,12 +24,13 @@ export function entryToGalleryView(entry: HistoryEntry): GalleryView {
       quality: quality(entry.quality),
       size: entry.requested?.size ?? entry.size,
       format: entry.requested?.format ?? format(entry.format),
-      mode: entry.mode === 'direct' ? 'direct' : 'auto',
-      model: entry.requested?.model ?? entry.model,
-      imageModel: entry.requested?.imageModel ?? entry.imageModel,
+      approvedPrompt: entry.prompt,
+      enhancedPrompt: entry.mode === 'direct' || entry.mode === 'faithful' ? null : entry.prompt,
+      promptMode: entry.mode === 'direct' || entry.mode === 'faithful' ? 'faithful' : 'assisted',
+      orchestratorModel: entry.requested?.model ?? entry.model,
       background: background(entry.background),
       moderation: entry.moderation === 'low' ? 'low' : 'auto',
-      outputCompression: entry.outputCompression ?? undefined,
+      encodingQuality: entry.outputCompression ?? undefined,
     },
     requestedSize: entry.requested?.size ?? entry.size,
     actualWidth: entry.actual?.width ?? null,

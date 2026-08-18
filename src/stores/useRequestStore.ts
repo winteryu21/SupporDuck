@@ -56,7 +56,7 @@ type RequestState = {
   addRequest: (
     prompt: string,
     workspaceId: string | null,
-    params?: GenerateParams,
+    params: GenerateParams,
   ) => Promise<string | null>
   cancelRequest: (id: string) => Promise<void>
   retryRequest: (id: string, scope?: 'failed' | 'all') => Promise<void>
@@ -136,11 +136,8 @@ function toLegacyPayload(value: unknown): LegacyJobPayload | null {
   const rawSize = stringValue(params.size, 'auto')
   const size = validateImageSize(rawSize).error === null ? rawSize : 'auto'
   const format = enumValue(params.format, ['png', 'jpeg', 'webp'] as const, 'png')
-  const imageModel = stringValue(params.imageModel, 'auto')
   const rawBackground = enumValue(params.background, ['auto', 'opaque', 'transparent'] as const, 'auto')
-  const background = imageModel === 'gpt-image-2' && rawBackground === 'transparent'
-    ? 'auto'
-    : rawBackground
+  const background = rawBackground === 'transparent' ? 'auto' : rawBackground
   const requestedCount = Math.min(8, Math.max(1, Math.trunc(numberValue(legacy.requestedCount, numberValue(params.n, 1)))))
   const images = Array.isArray(legacy.images)
     ? legacy.images.flatMap((image) => {
@@ -156,17 +153,18 @@ function toLegacyPayload(value: unknown): LegacyJobPayload | null {
     id: legacy.id,
     request: {
       prompt: legacy.prompt,
+      approvedPrompt: legacy.prompt,
+      enhancedPrompt: params.mode === 'auto' ? legacy.prompt : null,
+      promptMode: params.mode === 'direct' ? 'faithful' : 'assisted',
       quality: enumValue(params.quality, ['auto', 'low', 'medium', 'high'] as const, 'auto'),
       size,
       format,
       moderation: enumValue(params.moderation, ['auto', 'low'] as const, 'auto'),
-      model: stringValue(params.model, 'gpt-5.6-terra'),
-      imageModel,
-      mode: enumValue(params.mode, ['auto', 'direct'] as const, 'auto'),
+      orchestratorModel: stringValue(params.model, 'gpt-5.6-terra'),
       references: [],
       background,
       ...(format !== 'png' && typeof params.outputCompression === 'number'
-        ? { outputCompression: params.outputCompression }
+        ? { encodingQuality: params.outputCompression }
         : {}),
       n: requestedCount,
       workspaceId: typeof legacy.workspaceId === 'string' ? legacy.workspaceId : null,
@@ -290,7 +288,7 @@ export const useRequestStore = create<RequestState>((set, get) => ({
     set({ requests: response.jobs, syncing: false, syncError: null })
   },
 
-  addRequest: async (prompt, workspaceId, params = {}) => {
+  addRequest: async (prompt, workspaceId, params) => {
     try {
       const result = await apiSubmitGenerate({ prompt, workspaceId, ...params })
       if (get().workspaceId === workspaceId) {
