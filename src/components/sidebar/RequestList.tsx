@@ -1,174 +1,197 @@
-import { useState, useMemo, useCallback } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { RefreshCw, RotateCcw, Trash2, X } from 'lucide-react'
 import { useRequestStore, type RequestItem } from '../../stores/useRequestStore.ts'
+import { matchesRequestFilter, type RequestFilter } from './request-filter.ts'
 import styles from './RequestList.module.css'
 
-/** Maximum finished items to display before truncation. */
 const MAX_VISIBLE_FINISHED = 50
 
-/** Truncate prompt text for display. */
-function truncatePrompt(text: string, maxLen = 36): string {
-  return text.length > maxLen ? text.slice(0, maxLen) + '...' : text
+function truncatePrompt(text: string, maxLength = 38): string {
+  return text.length > maxLength ? `${text.slice(0, maxLength)}...` : text
 }
 
-/** Status badge label and class. */
-function getStatusInfo(item: RequestItem) {
+function retrySeconds(item: RequestItem, now: number): number | null {
+  if (item.nextRetryAt === null || now === 0) return null
+  return Math.max(0, Math.ceil((item.nextRetryAt - now) / 1_000))
+}
+
+function statusInfo(item: RequestItem, queuePosition: number, now: number) {
+  const { progress } = item
+  if (item.cancelRequested && item.status === 'running') {
+    return { label: 'Cancelling', className: styles.statusQueued, spinning: true }
+  }
   switch (item.status) {
     case 'queued':
-      return { label: 'Queued', className: styles.statusQueued }
-    case 'submitting':
       return {
-        label: item.retryCount > 0
-          ? `Submitting... (retry ${item.retryCount}/4)`
-          : 'Submitting...',
+        label: queuePosition > 0 ? `Queued #${queuePosition}` : 'Queued',
+        className: styles.statusQueued,
+        spinning: false,
+      }
+    case 'running':
+      return {
+        label: `Generating ${progress.succeeded}/${progress.total}`,
         className: styles.statusGenerating,
+        spinning: true,
       }
-    case 'generating':
+    case 'retry_wait':
+      {
+        const seconds = retrySeconds(item, now)
       return {
-        label: item.retryCount > 0
-          ? `Generating... (retry ${item.retryCount}/4)`
-          : 'Generating...',
+        label: `${seconds === null ? 'Retry scheduled' : `Retry in ${seconds}s`} (${item.attempt}/${item.maxRetries})`,
         className: styles.statusGenerating,
+        spinning: true,
       }
-    case 'completed': {
-      const partial = item.requestedCount > 1 && item.images.length < item.requestedCount
+      }
+    case 'completed':
       return {
-        label: partial
-          ? `Done (${item.images.length}/${item.requestedCount})`
-          : `Done (${item.images.length})`,
-        className: partial ? styles.statusPartial : styles.statusCompleted,
+        label: item.outcome === 'partial'
+          ? `Partial ${progress.succeeded}/${progress.total}`
+          : `Completed ${progress.succeeded}/${progress.total}`,
+        className: item.outcome === 'partial' ? styles.statusPartial : styles.statusCompleted,
+        spinning: false,
       }
-    }
     case 'failed':
-      return {
-        label: item.retryCount > 0 ? `Failed · retry ${item.retryCount}` : 'Failed',
-        className: styles.statusFailed,
-      }
+      return { label: `Failed ${progress.failed}/${progress.total}`, className: styles.statusFailed, spinning: false }
+    case 'cancelled':
+      return { label: 'Cancelled', className: styles.statusQueued, spinning: false }
+    case 'interrupted':
+      return { label: 'Interrupted', className: styles.statusFailed, spinning: false }
   }
 }
 
-type RequestListProps = {
-  /** Which requests to show: 'active' (queued/generating) or 'finished' (completed/failed). */
-  filter: 'active' | 'finished'
+function errorExplanation(item: RequestItem): string | null {
+  if (!item.errorCode && !item.error) return null
+  if (item.errorCode === 'SAFETY_REFUSAL' || item.errorCode === 'MODERATION_BLOCKED') {
+    return 'Blocked by safety policy. Revise the prompt or references.'
+  }
+  if (
+    item.errorCode === 'AUTH_CHATGPT_EXPIRED' ||
+    item.errorCode === 'AUTH_API_KEY_INVALID' ||
+    item.errorCode === 'OAUTH_UNAVAILABLE'
+  ) {
+    return 'Authentication is unavailable. Check the local Codex sign-in.'
+  }
+  if (item.errorCode === 'SERVER_RESTART' || item.errorCode === 'LEGACY_INTERRUPTED') {
+    return 'The server stopped during generation. Retry manually to avoid duplicate billing.'
+  }
+  return item.error
 }
 
-/**
- * Displays a filtered list of generation requests in the sidebar.
- * Uses granular selectors to minimize re-renders and caps visible
- * finished items to avoid DOM overload.
- */
-export function RequestList({ filter }: RequestListProps) {
-  // Granular selectors — only re-render when these specific slices change
-  const requests = useRequestStore((s) => s.requests)
-  const cancelRequest = useRequestStore((s) => s.cancelRequest)
-  const retryRequest = useRequestStore((s) => s.retryRequest)
-  const setGalleryView = useRequestStore((s) => s.setGalleryView)
-  const dismissRequest = useRequestStore((s) => s.dismissRequest)
-
+export function RequestList({ filter }: { filter: RequestFilter }) {
+  const requests = useRequestStore((state) => state.requests)
+  const selectedId = useRequestStore((state) => state.selectedId)
+  const selectRequest = useRequestStore((state) => state.selectRequest)
+  const cancelRequest = useRequestStore((state) => state.cancelRequest)
+  const retryRequest = useRequestStore((state) => state.retryRequest)
+  const dismissRequest = useRequestStore((state) => state.dismissRequest)
   const [showAll, setShowAll] = useState(false)
+  const [now, setNow] = useState(0)
 
-  const filtered = useMemo(() => {
-    if (filter === 'active') {
-      return requests.filter((r) => r.status === 'queued' || r.status === 'submitting' || r.status === 'generating')
-    }
-    return requests.filter((r) => r.status === 'completed' || r.status === 'failed')
-  }, [requests, filter])
+  const hasRetryWait = requests.some((item) => item.status === 'retry_wait')
+  useEffect(() => {
+    if (!hasRetryWait) return
+    const timer = window.setInterval(() => setNow(Date.now()), 1_000)
+    return () => window.clearInterval(timer)
+  }, [hasRetryWait])
 
-  // Limit displayed items for finished list
-  const totalCount = filtered.length
-  const displayedItems = useMemo(() => {
-    if (filter === 'active' || showAll) return filtered
-    return filtered.slice(0, MAX_VISIBLE_FINISHED)
-  }, [filtered, filter, showAll])
-  const hiddenCount = totalCount - displayedItems.length
-
-  /** Click a completed request → select its first image in the gallery. */
-  const handleCompletedClick = useCallback((req: RequestItem) => {
-    if (req.status !== 'completed' || req.images.length === 0) return
-    const img = req.images[0]
-    setGalleryView({
-      filename: img.filename,
-      workspaceId: req.workspaceId,
-      prompt: req.prompt,
-      revisedPrompt: img.revisedPrompt || null,
-      createdAt: req.createdAt,
-      params: req.params,
-    })
-  }, [setGalleryView])
+  const queuePositions = useMemo(() => {
+    const queued = requests
+      .filter((item) => item.status === 'queued')
+      .sort((a, b) => a.seq - b.seq)
+    return new Map(queued.map((item, index) => [item.id, index + 1]))
+  }, [requests])
+  const filtered = useMemo(
+    () => requests.filter((item) => matchesRequestFilter(item, filter)),
+    [requests, filter],
+  )
+  const displayed = filter === 'active' || showAll
+    ? filtered
+    : filtered.slice(0, MAX_VISIBLE_FINISHED)
+  const hiddenCount = filtered.length - displayed.length
 
   if (filtered.length === 0) {
-    return (
-      <div className={styles.empty}>
-        <p className={styles.emptyText}>
-          {filter === 'active' ? 'No active requests' : 'No completed requests'}
-        </p>
-      </div>
-    )
+    const label = filter === 'active'
+      ? 'No active requests'
+      : filter === 'completed' ? 'No completed requests' : 'No failed requests'
+    return <p className={styles.emptyText}>{label}</p>
   }
 
   return (
     <div className={styles.list}>
-      {displayedItems.map((req) => {
-        const status = getStatusInfo(req)
-        const isClickable = req.status === 'completed'
+      {displayed.map((item) => {
+        const status = statusInfo(item, queuePositions.get(item.id) ?? 0, now)
+        const explanation = errorExplanation(item)
+        const isActive = matchesRequestFilter(item, 'active')
+        const hasUnfinished = item.progress.failed + item.progress.interrupted + item.progress.cancelled > 0
+        const safetyBlocked = item.errorCode === 'SAFETY_REFUSAL' || item.errorCode === 'MODERATION_BLOCKED'
 
         return (
           <div
-            key={req.id}
-            className={`${styles.item} ${isClickable ? styles.itemClickable : ''}`}
-            onClick={isClickable ? () => handleCompletedClick(req) : undefined}
-            role={isClickable ? 'button' : undefined}
-            tabIndex={isClickable ? 0 : undefined}
+            key={item.id}
+            className={`${styles.item} ${styles.itemClickable} ${selectedId === item.id ? styles.itemSelected : ''}`}
+            onClick={() => selectRequest(item.id)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault()
+                selectRequest(item.id)
+              }
+            }}
+            role="button"
+            tabIndex={0}
           >
-            {/* Sequence number */}
-            <span className={styles.seq}>#{req.seq}</span>
-
-            {/* Prompt & status */}
+            <span className={styles.seq}>#{item.seq}</span>
             <div className={styles.content}>
-              <p className={styles.prompt} title={req.prompt}>{truncatePrompt(req.prompt)}</p>
+              <p className={styles.prompt} title={item.prompt}>{truncatePrompt(item.prompt)}</p>
               <span className={`${styles.status} ${status.className}`}>
-                {(req.status === 'submitting' || req.status === 'generating') && (
-                  <span className={styles.spinner} />
-                )}
+                {status.spinning && <span className={styles.spinner} />}
                 {status.label}
               </span>
-              {req.status === 'failed' && req.error && (
-                <p className={styles.errorReason} title={req.error}>{req.error}</p>
-              )}
+              {explanation && <p className={styles.errorReason} title={explanation}>{explanation}</p>}
             </div>
-
-            {/* Actions */}
-            <div className={`${styles.actions} ${req.retryCancelled ? styles.actionsVisible : ''}`}>
-              {(req.status === 'queued' || req.status === 'submitting' || req.status === 'generating' || req.retryCancelled) && (
+            <div className={styles.actions}>
+              {isActive && (
                 <button
                   className={styles.actionBtn}
-                  onClick={(e) => { e.stopPropagation(); cancelRequest(req.id) }}
+                  onClick={(event) => { event.stopPropagation(); void cancelRequest(item.id) }}
                   type="button"
-                  aria-label={req.retryCancelled ? 'Resume retries' : 'Cancel'}
-                  title={req.retryCancelled ? 'Click to resume retries' : 'Cancel retries'}
+                  aria-label="Cancel request"
+                  title="Cancel request"
+                  disabled={item.cancelRequested}
                 >
-                  {req.retryCancelled ? '⏳' : '✕'}
+                  <X size={15} aria-hidden="true" />
                 </button>
               )}
-              {req.status === 'failed' && (
+              {!isActive && hasUnfinished && !safetyBlocked && (
                 <button
                   className={`${styles.actionBtn} ${styles.retryBtn}`}
-                  onClick={(e) => { e.stopPropagation(); retryRequest(req.id) }}
+                  onClick={(event) => { event.stopPropagation(); void retryRequest(item.id, 'failed') }}
                   type="button"
-                  aria-label="Retry"
-                  title="Retry"
+                  aria-label="Retry failed images"
+                  title="Retry failed images"
                 >
-                  ↻
+                  <RotateCcw size={15} aria-hidden="true" />
                 </button>
               )}
-              {(req.status === 'completed' || req.status === 'failed') && (
+              {!isActive && !safetyBlocked && (
+                <button
+                  className={`${styles.actionBtn} ${styles.retryBtn}`}
+                  onClick={(event) => { event.stopPropagation(); void retryRequest(item.id, 'all') }}
+                  type="button"
+                  aria-label="Retry entire request"
+                  title="Retry entire request"
+                >
+                  <RefreshCw size={15} aria-hidden="true" />
+                </button>
+              )}
+              {!isActive && (
                 <button
                   className={styles.actionBtn}
-                  onClick={(e) => { e.stopPropagation(); dismissRequest(req.id) }}
+                  onClick={(event) => { event.stopPropagation(); void dismissRequest(item.id) }}
                   type="button"
-                  aria-label="Dismiss"
-                  title="Dismiss"
+                  aria-label="Remove request"
+                  title="Remove request"
                 >
-                  ✕
+                  <Trash2 size={15} aria-hidden="true" />
                 </button>
               )}
             </div>
@@ -176,11 +199,7 @@ export function RequestList({ filter }: RequestListProps) {
         )
       })}
       {hiddenCount > 0 && (
-        <button
-          className={styles.showMoreBtn}
-          type="button"
-          onClick={() => setShowAll(true)}
-        >
+        <button className={styles.showMoreBtn} type="button" onClick={() => setShowAll(true)}>
           +{hiddenCount} more items
         </button>
       )}

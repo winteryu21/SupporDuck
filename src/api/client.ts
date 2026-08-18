@@ -1,104 +1,155 @@
-export type GenerateRequest = {
-  prompt: string
-  quality?: string
-  size?: string
-  moderation?: string
-  model?: string
-  imageModel?: string
-  mode?: 'auto' | 'direct'
-  references?: string[]
-  background?: string
-  outputCompression?: number
-  n?: number
-  workspaceId?: string | null
-  requestId?: string
-  useQualityGuide?: boolean
-  useStyleGuide?: boolean
-}
+import type {
+  CapabilitiesResponse,
+  ErrorResponse,
+  GenerateRequest,
+  GeneratedImage,
+  GenerationJob,
+  HealthResponse,
+  ImageFormat,
+  JobsResponse,
+} from '../shared/contracts.ts'
 
-export type GeneratedImage = {
-  image: string       // data:image/png;base64,...
-  filename: string
-  revisedPrompt: string | null
-  usage: Record<string, unknown> | null
-}
+export type {
+  CapabilitiesResponse,
+  GenerateRequest,
+  GeneratedImage,
+  GenerationJob,
+  HealthResponse,
+  JobsResponse,
+} from '../shared/contracts.ts'
 
 export type SubmitResponse = {
   jobId: string
 }
 
-export type JobStatus = {
-  status: 'generating' | 'completed' | 'failed'
+export type LegacyJobPayload = {
+  id: string
+  request: GenerateRequest
+  status: 'completed' | 'failed' | 'interrupted'
   images: GeneratedImage[]
   requestedCount: number
   error: string | null
-  errorCode: string | null
-  retryable: boolean
+  createdAt: number
 }
 
-export type JobsResponse = {
-  jobs: Record<string, JobStatus | null>
-}
-
-export type ErrorResponse = {
-  error: string
-  code?: string
-  retryable?: boolean
-}
-
-/** Custom error that carries retryable flag from the server. */
+/** API failure with typed server context suitable for actionable UI feedback. */
 export class ApiError extends Error {
-  retryable: boolean
-  constructor(message: string, retryable = false) {
+  readonly status: number
+  readonly code: string | null
+  readonly retryable: boolean
+  readonly details: ErrorResponse['details']
+
+  constructor(
+    message: string,
+    options: {
+      status?: number
+      code?: string | null
+      retryable?: boolean
+      details?: ErrorResponse['details']
+    } = {},
+  ) {
     super(message)
-    this.retryable = retryable
+    this.name = 'ApiError'
+    this.status = options.status ?? 0
+    this.code = options.code ?? null
+    this.retryable = options.retryable ?? false
+    this.details = options.details
   }
 }
 
-/**
- * Submit a generation request. Returns immediately with a job ID.
- * The server processes the request in the background.
- */
-export async function apiSubmitGenerate(req: GenerateRequest, signal?: AbortSignal): Promise<SubmitResponse> {
-  let res: Response
-
-  try {
-    res = await fetch('/api/generate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(req),
-      signal,
+async function readError(response: Response): Promise<ApiError> {
+  const contentType = response.headers.get('content-type') ?? ''
+  if (contentType.includes('application/json')) {
+    const error = await response.json().catch(() => null) as ErrorResponse | null
+    return new ApiError(error?.error || `Request failed (${response.status})`, {
+      status: response.status,
+      code: error?.code,
+      retryable: error?.retryable,
+      details: error?.details,
     })
-  } catch (e) {
-    if (e instanceof DOMException && e.name === 'AbortError') throw e
-    throw new ApiError('Cannot connect to the server. Make sure to run: npm run dev', false)
   }
-
-  if (!res.ok) {
-    const contentType = res.headers.get('content-type') ?? ''
-    if (contentType.includes('application/json')) {
-      const err: ErrorResponse = await res.json()
-      throw new ApiError(
-        err.error || `Generation failed (${res.status})`,
-        err.retryable ?? false,
-      )
-    }
-    throw new ApiError(`Server error (${res.status}). Check the server console.`, false)
-  }
-
-  return res.json()
+  return new ApiError(`Server error (${response.status}). Check the server console.`, {
+    status: response.status,
+  })
 }
 
-/**
- * Poll for the status of one or more jobs.
- */
-export async function apiPollJobs(ids: string[]): Promise<JobsResponse> {
-  const res = await fetch(`/api/jobs?ids=${ids.join(',')}`)
-  if (!res.ok) throw new ApiError('Failed to poll job status', false)
-  return res.json()
+async function requestJson<T>(input: RequestInfo | URL, init?: RequestInit): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch(input, init)
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error
+    throw new ApiError('Cannot connect to the SupporDuck server.')
+  }
+  if (!response.ok) throw await readError(response)
+  return response.json() as Promise<T>
+}
+
+/** Submit a durable generation job and return its server-assigned ID. */
+export function apiSubmitGenerate(
+  request: GenerateRequest,
+  signal?: AbortSignal,
+): Promise<SubmitResponse> {
+  return requestJson('/api/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+    signal,
+  })
+}
+
+/** Load all jobs for one workspace, including active jobs after a reload. */
+export function apiLoadJobs(workspaceId: string | null): Promise<JobsResponse> {
+  const query = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ''
+  return requestJson(`/api/jobs${query}`)
+}
+
+/** Compatibility polling endpoint for callers that already hold job IDs. */
+export function apiPollJobs(ids: string[]): Promise<JobsResponse> {
+  const query = encodeURIComponent(ids.join(','))
+  return requestJson(`/api/jobs?ids=${query}`)
+}
+
+export function apiCancelJob(id: string): Promise<{ job: GenerationJob }> {
+  return requestJson(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' })
+}
+
+export function apiRetryJob(
+  id: string,
+  scope: 'failed' | 'all',
+): Promise<{ jobId: string; job: GenerationJob }> {
+  return requestJson(`/api/jobs/${encodeURIComponent(id)}/retry`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scope }),
+  })
+}
+
+export function apiDeleteJob(id: string): Promise<{ ok: true }> {
+  return requestJson(`/api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function apiLoadCapabilities(): Promise<CapabilitiesResponse> {
+  return requestJson('/api/capabilities')
+}
+
+export async function apiLoadHealth(): Promise<HealthResponse> {
+  const response = await fetch('/api/health')
+  const data = await response.json().catch(() => null) as HealthResponse | null
+  if (!data) throw await readError(response)
+  return data
+}
+
+export function apiImportLegacyJobs(jobs: LegacyJobPayload[]): Promise<{ imported: number }> {
+  return requestJson('/api/jobs/import-legacy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jobs }),
+  })
 }
 
 export type HistoryEntry = {
+  schemaVersion?: 2
   filename: string
   prompt: string
   userPrompt: string
@@ -108,69 +159,64 @@ export type HistoryEntry = {
   size: string
   format: string
   background: string | null
+  outputCompression: number | null
   moderation: string
   model: string
+  imageModel?: string
   workspaceId: string | null
   createdAt: number
+  requested?: {
+    size: string
+    format: ImageFormat
+    model: string
+    imageModel: string
+  }
+  actual?: {
+    width: number | null
+    height: number | null
+    format: ImageFormat | null
+    model: string | null
+  }
+  warningCodes?: string[]
 }
 
-/**
- * Open the generated image in the OS file manager.
- */
+/** Open the generated image in the OS file manager. */
 export async function apiOpenImageFolder(
   workspaceId: string | null,
   filename: string,
 ): Promise<void> {
-  const res = await fetch('/api/open-folder', {
+  await requestJson('/api/open-folder', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ workspaceId, filename }),
   })
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({ error: 'Failed to open folder' })) as ErrorResponse
-    throw new Error(data.error || 'Failed to open folder')
-  }
 }
 
-/**
- * Load generation history for a workspace.
- */
+/** Load generation history for a workspace. */
 export async function apiLoadHistory(workspaceId: string | null): Promise<HistoryEntry[]> {
-  const params = workspaceId ? `?workspaceId=${workspaceId}` : ''
-  const res = await fetch(`/api/history${params}`)
-  if (!res.ok) throw new Error('Failed to load history')
-  const data = await res.json()
+  const query = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ''
+  const data = await requestJson<{ entries: HistoryEntry[] }>(`/api/history${query}`)
   return data.entries
 }
 
-/**
- * Get the URL for a generated image (served as static file).
- */
+/** Get the URL for a generated image served from local storage. */
 export function getImageUrl(workspaceId: string | null, filename: string): string {
   const wsPath = workspaceId ? encodeURIComponent(workspaceId) : '_scratchpad'
-  return `/images/${wsPath}/${filename}`
+  return `/images/${wsPath}/${encodeURIComponent(filename)}`
 }
 
-/**
- * Get the thumbnail URL for a generated image (256px WebP).
- * Falls back to the original if no thumbnail exists.
- */
+/** Get the thumbnail URL for a generated image. */
 export function getThumbUrl(workspaceId: string | null, filename: string): string {
   return `${getImageUrl(workspaceId, filename)}?thumb`
 }
 
-/**
- * Fetch the JSON sidecar metadata for a generated image.
- */
-export async function apiLoadImageMeta(
+/** Fetch the JSON sidecar metadata for a generated image. */
+export function apiLoadImageMeta(
   workspaceId: string | null,
   filename: string,
 ): Promise<Record<string, unknown>> {
-  const url = `${getImageUrl(workspaceId, filename)}?meta`
-  const res = await fetch(url)
-  if (!res.ok) throw new Error('Failed to load image metadata')
-  return res.json()
+  return requestJson(`${getImageUrl(workspaceId, filename)}?meta`)
 }
 
-/** @deprecated Use getImageUrl instead */
+/** @deprecated Use getImageUrl instead. */
 export const getHistoryImageUrl = getImageUrl

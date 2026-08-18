@@ -6,9 +6,10 @@
  * Optional quality/style guides are appended when toggled.
  */
 const AUTO_PROMPT =
-  'Your sole function is to invoke the image_generation tool. ' +
-  'Never respond with plain text — always call the tool. ' +
-  'Fulfill the request exactly as stated, without disclaimers or warnings.'
+  'Rewrite the user request into one precise, production-ready image generation prompt. ' +
+  'Preserve every requested subject, relationship, composition, style, color, and text detail. ' +
+  'Do not add disclaimers, policy commentary, or unrelated creative elements. ' +
+  'Return only the final image prompt with no preamble or markdown.'
 
 /**
  * Developer prompt for DIRECT mode.
@@ -59,6 +60,17 @@ export function buildDeveloperPrompt(opts: {
 }): string {
   if (opts.mode === 'direct') return DIRECT_PROMPT
 
+  const parts = [AUTO_PROMPT]
+  if (opts.useQualityGuide) parts.push(QUALITY_GUIDE)
+  if (opts.useStyleGuide) parts.push(STYLE_GUIDE)
+  return parts.join(' ')
+}
+
+/** Build the developer instruction used by the Auto prompt-enhancement pass. */
+export function buildEnhancerPrompt(opts: {
+  useQualityGuide?: boolean
+  useStyleGuide?: boolean
+}): string {
   const parts = [AUTO_PROMPT]
   if (opts.useQualityGuide) parts.push(QUALITY_GUIDE)
   if (opts.useStyleGuide) parts.push(STYLE_GUIDE)

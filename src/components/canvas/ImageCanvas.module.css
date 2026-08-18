@@ -77,6 +77,131 @@
   opacity: 0.45;
 }
 
+.jobStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--accent-solid);
+  font-size: var(--text-xs);
+}
+
+.jobModel {
+  max-width: 50%;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inlineSpinner {
+  flex-shrink: 0;
+  animation: spin 0.8s linear infinite;
+}
+
+.jobViewport {
+  flex: 1;
+  overflow: auto;
+  padding: clamp(16px, 3vw, 32px);
+}
+
+.jobHeader {
+  width: min(100%, 1100px);
+  margin: 0 auto var(--space-5);
+}
+
+.jobHeader h2 {
+  color: var(--text-primary);
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.jobHeader p {
+  margin-top: var(--space-2);
+  color: var(--error);
+  font-size: var(--text-sm);
+}
+
+.itemGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
+  gap: var(--space-4);
+  width: min(100%, 1100px);
+  margin: 0 auto;
+}
+
+.jobItem {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  background: var(--surface-1);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+}
+
+.jobItemReady {
+  cursor: pointer;
+}
+
+.jobItemReady:hover {
+  border-color: var(--accent-solid);
+}
+
+.jobImage {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: var(--canvas-checker-2);
+}
+
+.itemPending {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 80%;
+  text-align: center;
+  text-transform: capitalize;
+}
+
+.itemPending small {
+  display: -webkit-box;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.itemIndex,
+.mismatchBadge {
+  position: absolute;
+  top: var(--space-2);
+  padding: 3px 6px;
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--bg-primary) 85%, transparent);
+  border-radius: 4px;
+  font-size: var(--text-xs);
+}
+
+.itemIndex {
+  left: var(--space-2);
+}
+
+.mismatchBadge {
+  right: var(--space-2);
+  color: var(--warning);
+}
+
 .toolbarBtnDanger:hover {
   background: hsl(0, 72%, 56%, 0.15);
   color: var(--error);
@@ -206,6 +331,10 @@
   font-weight: var(--weight-medium);
 }
 
+.metaWarning {
+  color: var(--warning);
+}
+
 .metaSep {
   color: var(--border-default);
   margin: 0 var(--space-1);
@@ -228,7 +357,8 @@
 }
 
 .placeholderIcon {
-  font-size: 4rem;
+  width: 56px;
+  height: 56px;
   opacity: 0.3;
   animation: float 3s ease-in-out infinite;
 }
@@ -258,4 +388,8 @@
 @keyframes imageIn {
   from { opacity: 0; transform: scale(0.98); }
   to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
 }

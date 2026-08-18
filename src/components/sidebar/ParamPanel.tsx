@@ -10,8 +10,6 @@ export function ParamPanel() {
   const { setParam } = params
 
   const showCompression = params.format === 'webp' || params.format === 'jpeg'
-  const supportsTransparency = params.format !== 'jpeg'
-
   return (
     <div className={styles.grid}>
       {/* Quality */}
@@ -21,7 +19,7 @@ export function ParamPanel() {
           id="param-quality"
           className={styles.select}
           value={params.quality}
-          onChange={(e) => setParam('quality', e.target.value)}
+          onChange={(e) => setParam('quality', e.target.value as typeof params.quality)}
         >
           {PARAM_OPTIONS.quality.map((o) => (
             <option key={o.value} value={o.value}>{o.label}</option>
@@ -49,7 +47,8 @@ export function ParamPanel() {
               <input
                 className={styles.sizeInput}
                 type="number"
-                min={256}
+                min={16}
+                max={3840}
                 step={16}
                 value={params.customWidth}
                 onChange={(e) => setParam('customWidth', Number(e.target.value))}
@@ -59,7 +58,8 @@ export function ParamPanel() {
               <input
                 className={styles.sizeInput}
                 type="number"
-                min={256}
+                min={16}
+                max={3840}
                 step={16}
                 value={params.customHeight}
                 onChange={(e) => setParam('customHeight', Number(e.target.value))}
@@ -83,11 +83,7 @@ export function ParamPanel() {
           className={styles.select}
           value={params.format}
           onChange={(e) => {
-            setParam('format', e.target.value)
-            // JPEG doesn't support transparency — auto-fix
-            if (e.target.value === 'jpeg' && params.background === 'transparent') {
-              setParam('background', 'opaque')
-            }
+            setParam('format', e.target.value as typeof params.format)
           }}
         >
           {PARAM_OPTIONS.format.map((o) => (
@@ -103,18 +99,18 @@ export function ParamPanel() {
           id="param-bg"
           className={styles.select}
           value={params.background}
-          onChange={(e) => setParam('background', e.target.value)}
+          onChange={(e) => setParam('background', e.target.value as typeof params.background)}
         >
+          {params.background === 'transparent' && (
+            <option value="transparent" disabled>Transparent (not supported by gpt-image-2)</option>
+          )}
           {PARAM_OPTIONS.background.map((o) => (
-            <option
-              key={o.value}
-              value={o.value}
-              disabled={o.value === 'transparent' && !supportsTransparency}
-            >
-              {o.label}{o.value === 'transparent' && !supportsTransparency ? ' (N/A for JPEG)' : ''}
-            </option>
+            <option key={o.value} value={o.value}>{o.label}</option>
           ))}
         </select>
+        {params.background === 'transparent' && (
+          <p className={styles.sizeError}>Choose Auto or Opaque before generating.</p>
+        )}
       </div>
 
       {/* Moderation */}
@@ -124,7 +120,7 @@ export function ParamPanel() {
           id="param-mod"
           className={styles.select}
           value={params.moderation}
-          onChange={(e) => setParam('moderation', e.target.value)}
+          onChange={(e) => setParam('moderation', e.target.value as typeof params.moderation)}
         >
           {PARAM_OPTIONS.moderation.map((o) => (
             <option key={o.value} value={o.value}>{o.label}</option>

@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
-import { useRequestStore, type GalleryView } from '../../stores/useRequestStore.ts'
+import { useRequestStore } from '../../stores/useRequestStore.ts'
 import { apiLoadHistory, getThumbUrl, type HistoryEntry } from '../../api/client.ts'
+import { entryToGalleryView } from './gallery-view.ts'
 import styles from './GalleryPopup.module.css'
 
 type SortMode = 'newest' | 'oldest'
@@ -126,21 +127,7 @@ export function GalleryPopup({ onClose }: { onClose: () => void }) {
 
   /** Handle image click — select and close. */
   const handleSelect = (entry: HistoryEntry) => {
-    const view: GalleryView = {
-      filename: entry.filename,
-      workspaceId: entry.workspaceId,
-      prompt: entry.userPrompt || entry.prompt,
-      revisedPrompt: entry.revisedPrompt,
-      createdAt: entry.createdAt,
-      params: {
-        quality: entry.quality,
-        size: entry.size,
-        mode: (entry.mode === 'direct' ? 'direct' : 'auto') as 'auto' | 'direct',
-        model: entry.model,
-        background: entry.background ?? undefined,
-      },
-    }
-    setGalleryView(view)
+    setGalleryView(entryToGalleryView(entry))
     onClose()
   }
 
@@ -152,7 +139,7 @@ export function GalleryPopup({ onClose }: { onClose: () => void }) {
         {/* ── Header ── */}
         <div className={styles.header}>
           <div className={styles.headerLeft}>
-            <h2 className={styles.title}>갤러리</h2>
+            <h2 className={styles.title}>Gallery</h2>
             <span className={styles.count}>{filteredEntries.length} images</span>
           </div>
           <div className={styles.headerRight}>
@@ -171,8 +158,8 @@ export function GalleryPopup({ onClose }: { onClose: () => void }) {
               value={sort}
               onChange={(e) => setSort(e.target.value as SortMode)}
             >
-              <option value="newest">최신순</option>
-              <option value="oldest">오래된순</option>
+              <option value="newest">Newest</option>
+              <option value="oldest">Oldest</option>
             </select>
             <button className={styles.closeBtn} onClick={onClose} aria-label="Close">
               ✕
@@ -221,10 +208,10 @@ export function GalleryPopup({ onClose }: { onClose: () => void }) {
         {/* ── Footer ── */}
         <div className={styles.footer}>
           <span className={styles.footerTip}>
-            Tip: 이미지를 클릭하면 메인 뷰어에서 확인할 수 있습니다
+            Select an image to view it on the main canvas
           </span>
           <span className={styles.footerEsc}>
-            ESC 키를 눌러 닫기
+            Press Esc to close
           </span>
         </div>
       </div>
@@ -262,7 +249,7 @@ function GalleryItem({
       />
       {/* Selected badge */}
       {isSelected && (
-        <span className={styles.selectedBadge}>선택됨</span>
+        <span className={styles.selectedBadge}>Selected</span>
       )}
       {/* Hover overlay: prompt + resolution */}
       <div className={styles.itemOverlay}>

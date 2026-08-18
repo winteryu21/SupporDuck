@@ -36,13 +36,19 @@ src/
 │   ├── classify.ts         # Error classification → code + retryable flag
 │   ├── constants.ts        # Ports, model defaults, URLs
 │   ├── file-storage.ts     # Image + JSON sidecar save/load
-│   ├── image-gen.ts        # OpenAI Responses API call
-│   ├── oauth-proxy.ts      # Auto-start OAuth proxy child process
+│   ├── generation-service.ts # Queue item → provider call → image save
+│   ├── image-gen.ts        # Images API + Auto prompt enhancement
+│   ├── job-repository.ts   # SQLite job/item persistence
+│   ├── job-runner.ts       # Fair scheduling, cancellation, retry
+│   ├── oauth-proxy.ts      # Adopt or start pinned OAuth proxy
 │   ├── prompts.ts          # Developer/User prompt templates & suffixes
-│   └── stream-parser.ts    # SSE stream → base64 image, usage, revised prompt
+│   └── api-plugin.ts       # HTTP routes + runtime composition
+├── shared/           # Runtime schemas and client/server contracts
 ├── stores/           # Zustand stores (one per domain)
 │   ├── useParamStore.ts     # Quality, size, format, mode, etc.
-│   ├── useRequestStore.ts   # Request queue, retry, parallel execution
+│   ├── useRequestStore.ts   # Server job synchronization and UI selection
+│   ├── useRuntimeStore.ts   # Capabilities and health
+│   ├── useThemeStore.ts     # Persistent visual theme
 │   └── useWorkspaceStore.ts # Workspace selection
 ├── styles/           # Global CSS, design tokens (tokens.css)
 ├── App.tsx
@@ -72,8 +78,10 @@ src/
 
 ## Testing
 
-No test framework is configured yet.
-When added, follow these principles:
+Vitest covers pure logic and API routes; Playwright covers key UI flows and
+responsive layouts. Required verification commands are `npm run lint`,
+`npm run build`, `npm run test`, and `npm run test:e2e`.
+
 - Unit tests for `classify.ts`, `validateCustomSize`, prompt builders.
 - Integration tests for `api-plugin.ts` route handlers.
 - No tests for React components unless they contain non-trivial logic.
@@ -94,35 +102,42 @@ When added, follow these principles:
 | Service       | Port  | Notes                           |
 | ------------- | ----- | ------------------------------- |
 | Vite dev      | 5180  | Frontend + API                  |
-| OAuth proxy   | 10531 | Auto-started by `oauth-proxy.ts`|
+| OAuth proxy   | 10531 | Adopted if compatible; otherwise started in-process |
 
 ## Key Architecture Decisions
 
 ### Prompt Pipeline
 Three prompt layers are stored per image:
 1. `userPrompt` — The user's original text.
-2. `prompt` — The constructed text sent to the API (includes mode prefix,
-   research suffix, and fidelity suffix from `prompts.ts`).
-3. `revisedPrompt` — What OpenAI's model internally rewrote before generating.
+2. `prompt` — The exact Images API prompt. Direct mode uses `userPrompt`
+   unchanged; Auto mode enhances it once with the selected text model.
+3. `revisedPrompt` — The enhanced or provider-revised prompt when present.
 
-### Request Queue (`useRequestStore`)
-- Max parallel: 3 (`MAX_CONCURRENT`).
-- Auto-retry: up to 4 times (`MAX_AUTO_RETRIES`), only for `retryable` errors.
-- Retry delay: 2 seconds.
-- Partial success: n=4 with 1 success → status shows `Done (1/4)`.
+### Request Queue (`job-repository.ts`, `job-runner.ts`)
+- Jobs and per-image items persist in `~/.supporduck/supporduck.sqlite`.
+- Global image concurrency is 3 and jobs are scheduled fairly.
+- Auto-retry runs up to 4 times for 429, timeout, network, and 5xx failures.
+- `Retry-After` and exponential backoff are respected; safety failures stop.
+- Browser refresh does not affect work. Running items found after a server
+  restart become `interrupted` to avoid accidental duplicate billing.
+- `useRequestStore` only polls server state and sends commands.
 
 ### Error Classification (`classify.ts`)
 - Server classifies errors into typed codes (`RATE_LIMITED`, `SAFETY_REFUSAL`, etc.).
-- Each code carries a `retryable` boolean consumed by the client store.
-- OpenAI masks safety refusals as `server_error` in SSE streams — we detect this.
+- Each code carries a `retryable` boolean consumed by `job-runner.ts`.
+- Provider status, error code, `Retry-After`, and narrowly scoped message
+  fallbacks are normalized before retry policy is applied.
 
 ### Image Storage
 - Path: `~/.supporduck/generated/{workspaceId}/`
 - Image file: `{timestamp}_{randomHex}.{format}`
-- Metadata sidecar: `{filename}.json` with full request params + API response data.
+- Metadata sidecar: `.meta/{filename}.json` with requested and inspected actual
+  model, size, and format. Provider output is never resized or cropped.
+- Thumbnail: `.thumbs/{basename}_thumb.webp`.
 
 ### Custom Size Validation
 - Width and height must be multiples of 16.
-- Minimum dimension: 256px.
+- Maximum edge: 3840px; maximum aspect ratio: 3:1.
+- Minimum total pixels: 655,360.
 - Maximum total pixels: 8,294,400 (~8.3MP).
 - Client sends `WxH` string directly; no server-side size preset mapping.

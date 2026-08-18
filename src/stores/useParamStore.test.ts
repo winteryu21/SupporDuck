@@ -11,8 +11,9 @@ describe('validateCustomSize', () => {
     expect(validateCustomSize(1024.5, 1232)).toBe('Width and height must be integers')
   })
 
-  it('enforces minimum dimensions and the pixel budget', () => {
-    expect(validateCustomSize(240, 1024)).toBe('Minimum dimension is 256px')
-    expect(validateCustomSize(4096, 4096)).toContain('exceeds 8.3MP limit')
+  it('enforces the documented pixel, edge, and aspect-ratio limits', () => {
+    expect(validateCustomSize(256, 1024)).toBe('Aspect ratio must not exceed 3:1')
+    expect(validateCustomSize(512, 1024)).toBe('Total pixels must be at least 655,360')
+    expect(validateCustomSize(4096, 2048)).toBe('Maximum edge length is 3840px')
   })
 })

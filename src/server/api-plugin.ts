@@ -1,68 +1,137 @@
 import type { IncomingMessage, ServerResponse } from 'http'
 import type { Plugin } from 'vite'
-import { generateImage } from './image-gen.ts'
-import { saveGeneratedImage, loadHistory, getImagePath, getMetaPath, getThumbPath, migrateExistingThumbnails } from './file-storage.ts'
-import { classifyError } from './classify.ts'
-import { startOAuthProxy } from './oauth-proxy.ts'
-import { OAUTH_PROXY_PORT } from './constants.ts'
-import { existsSync, createReadStream } from 'fs'
+import { createReadStream, existsSync } from 'fs'
 import { spawn } from 'child_process'
 import { basename, dirname, isAbsolute, relative, resolve } from 'path'
+import { z } from 'zod'
+import {
+  DEFAULT_IMAGE_MODEL,
+  DEFAULT_TEXT_MODEL,
+  IMAGE_FORMATS,
+  MAX_IMAGES_PER_JOB,
+  generateRequestSchema,
+  type CapabilitiesResponse,
+  type ErrorResponse,
+  type HealthResponse,
+  type JobsResponse,
+  type NormalizedGenerateRequest,
+} from '../shared/contracts.ts'
+import {
+  getImagePath,
+  getMetaPath,
+  getThumbPath,
+  loadHistory,
+  migrateExistingThumbnails,
+} from './file-storage.ts'
+import { GenerationService } from './generation-service.ts'
+import { JobRepository, type LegacyJobImport } from './job-repository.ts'
+import { JobRunner } from './job-runner.ts'
+import {
+  ensureOAuthReady,
+  getOAuthModels,
+  startOAuthProxy,
+  stopOAuthProxy,
+} from './oauth-proxy.ts'
+import { OAUTH_PROXY_PORT } from './constants.ts'
 
-// ── Job tracking ───────────────────────────────────────────────────────
-// Keeps generation results in memory so the client can poll for status
-// after page reloads. Jobs expire after JOB_TTL_MS.
+const MAX_BODY_BYTES = 160 * 1024 * 1024
+const MAX_CONCURRENT = 3
+const FALLBACK_TEXT_MODELS = [
+  DEFAULT_TEXT_MODEL,
+  'gpt-5.6-sol',
+  'gpt-5.6-luna',
+]
+const legacyImportSchema = z.object({
+  jobs: z.array(z.object({
+    id: z.string().max(128).regex(/^[A-Za-z0-9_-]+$/),
+    request: generateRequestSchema,
+    status: z.enum(['completed', 'failed', 'interrupted']),
+    images: z.array(z.object({
+      image: z.string().default(''),
+      filename: z.string().min(1).max(255).refine((value) => basename(value) === value),
+      revisedPrompt: z.string().nullable(),
+      usage: z.record(z.string(), z.unknown()).nullable(),
+      width: z.number().int().positive().nullable().default(null),
+      height: z.number().int().positive().nullable().default(null),
+      format: z.enum(IMAGE_FORMATS).nullable().default(null),
+      requestedSize: z.string().default('auto'),
+      warningCodes: z.array(z.string()).default([]),
+    })).max(MAX_IMAGES_PER_JOB),
+    requestedCount: z.number().int().min(1).max(MAX_IMAGES_PER_JOB),
+    error: z.string().nullable().default(null),
+    createdAt: z.number().int().positive(),
+  })).max(200),
+})
 
-type JobImage = {
-  image: string
-  filename: string
-  revisedPrompt: string | null
-  usage: Record<string, unknown> | null
-}
+class HttpError extends Error {
+  readonly status: number
+  readonly code: string
 
-type Job = {
-  status: 'generating' | 'completed' | 'failed'
-  images: JobImage[]
-  requestedCount: number
-  error: string | null
-  errorCode: string | null
-  retryable: boolean
-  createdAt: number
-}
-
-const jobs = new Map<string, Job>()
-const JOB_TTL_MS = 10 * 60 * 1000 // 10 minutes
-
-/** Periodically remove expired jobs from memory. */
-setInterval(() => {
-  const now = Date.now()
-  for (const [id, job] of jobs) {
-    if (now - job.createdAt > JOB_TTL_MS) jobs.delete(id)
+  constructor(status: number, code: string, message: string) {
+    super(message)
+    this.name = 'HttpError'
+    this.status = status
+    this.code = code
   }
-}, 60_000)
+}
 
-// ── Helpers ────────────────────────────────────────────────────────────
-
-/** Read the JSON body from an incoming request. */
-async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
-  return new Promise((resolve, reject) => {
+/** Read and parse a bounded JSON body from an incoming request. */
+async function readBody(req: IncomingMessage): Promise<unknown> {
+  return new Promise((resolveBody, rejectBody) => {
     const chunks: Buffer[] = []
-    req.on('data', (chunk: Buffer) => chunks.push(chunk))
+    let length = 0
+    let settled = false
+
+    req.on('data', (chunk: Buffer) => {
+      if (settled) return
+      length += chunk.length
+      if (length > MAX_BODY_BYTES) {
+        settled = true
+        req.resume()
+        rejectBody(new HttpError(413, 'PAYLOAD_TOO_LARGE', 'Request body is too large'))
+        return
+      }
+      chunks.push(chunk)
+    })
     req.on('end', () => {
+      if (settled) return
+      settled = true
+      const raw = Buffer.concat(chunks).toString('utf8')
+      if (!raw) {
+        resolveBody({})
+        return
+      }
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString()))
+        resolveBody(JSON.parse(raw) as unknown)
       } catch {
-        resolve({})
+        rejectBody(new HttpError(400, 'INVALID_JSON', 'Request body must be valid JSON'))
       }
     })
-    req.on('error', reject)
+    req.on('error', (error) => {
+      if (settled) return
+      settled = true
+      rejectBody(error)
+    })
   })
 }
 
 /** Send a JSON response. */
 function json(res: ServerResponse, status: number, data: unknown): void {
-  res.writeHead(status, { 'Content-Type': 'application/json' })
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  })
   res.end(JSON.stringify(data))
+}
+
+function sendRouteError(res: ServerResponse, error: unknown): void {
+  if (error instanceof HttpError) {
+    json(res, error.status, { error: error.message, code: error.code } satisfies ErrorResponse)
+    return
+  }
+  const message = error instanceof Error ? error.message : String(error)
+  console.error('[api] Request failed:', error)
+  json(res, 500, { error: message, code: 'INTERNAL_ERROR' } satisfies ErrorResponse)
 }
 
 /** Spawn a detached desktop command and resolve only after the process starts. */
@@ -72,6 +141,7 @@ function spawnDetached(command: string, args: string[]): Promise<void> {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
+      shell: false,
     })
 
     child.once('error', reject)
@@ -93,8 +163,13 @@ function openInFileManager(filepath: string): Promise<void> {
   return spawnDetached('xdg-open', [dirname(filepath)])
 }
 
+function isWorkspaceId(value: string | null): boolean {
+  return value === null || /^[A-Za-z0-9_-]{1,128}$/.test(value)
+}
+
 /** Resolve a generated image path and reject path traversal. */
 function resolveGeneratedImagePath(workspaceId: string | null, filename: string): string | null {
+  if (!isWorkspaceId(workspaceId)) return null
   if (basename(filename) !== filename || filename === '.' || filename === '..') return null
 
   const workspaceDir = resolve(dirname(getImagePath(workspaceId, '__path_probe__')))
@@ -105,323 +180,334 @@ function resolveGeneratedImagePath(workspaceId: string | null, filename: string)
   return filepath
 }
 
-// ── Background generation ──────────────────────────────────────────────
-
-/** Timestamp helper for log lines: HH:mm:ss */
-function ts(): string {
-  return new Date().toTimeString().slice(0, 8)
-}
-
-/** Process a generation job in the background. */
-async function processJob(
-  jobId: string,
-  body: Record<string, unknown>,
-): Promise<void> {
-  const {
-    prompt, quality, size, moderation, model, imageModel, mode,
-    references, background, outputCompression, n, workspaceId,
-    useQualityGuide, useStyleGuide,
-  } = body
-
-  const count = Math.min(Math.max(parseInt(String(n)) || 1, 1), 8)
-  const promptPreview = String(prompt).slice(0, 60) + (String(prompt).length > 60 ? '...' : '')
-  const startTime = Date.now()
-  console.log(`[gen ${ts()}] ← "${promptPreview}" (job=${jobId.slice(-6)}, n=${count}, ${mode || 'auto'}, ${size || 'auto'})`)
-
+function decodePathPart(value: string): string {
   try {
-    const results = await Promise.allSettled(
-      Array.from({ length: count }, () =>
-        generateImage({
-          prompt: prompt as string,
-          quality: quality as string,
-          size: size as string,
-          moderation: moderation as string,
-          model: model as string,
-          imageModel: imageModel as string,
-          mode: mode as 'auto' | 'direct',
-          references: references as string[],
-          background: background as string,
-          outputCompression: outputCompression as number,
-          useQualityGuide: useQualityGuide as boolean,
-          useStyleGuide: useStyleGuide as boolean,
-        }),
-      ),
-    )
-
-    const images: JobImage[] = []
-    for (const r of results) {
-      if (r.status === 'fulfilled' && r.value.b64) {
-        const saved = await saveGeneratedImage(r.value.b64, {
-          prompt: r.value.textPrompt,
-          userPrompt: prompt as string,
-          revisedPrompt: r.value.revisedPrompt,
-          mode: (mode as string) ?? 'auto',
-          quality: (quality as string) ?? 'auto',
-          size: (size as string) ?? '1024x1024',
-          moderation: (moderation as string) ?? 'auto',
-          model: (model as string) ?? 'gpt-5.4-mini',
-          background: (background as string) ?? null,
-          outputCompression: (outputCompression as number) ?? null,
-          workspaceId: (workspaceId as string) ?? null,
-          usage: r.value.usage,
-          webSearchCalls: r.value.webSearchCalls,
-          responseId: r.value.responseId,
-        })
-        images.push({
-          image: '',  // No base64 — client uses /images/ URL
-          filename: saved.filename,
-          revisedPrompt: r.value.revisedPrompt,
-          usage: r.value.usage,
-        })
-      }
-    }
-
-    const failedCount = results.filter((r) => r.status === 'rejected' || (r.status === 'fulfilled' && !r.value.b64)).length
-    const elapsed = ((Date.now() - startTime) / 1000).toFixed(1)
-    const job = jobs.get(jobId)
-    if (!job) return // Job was cleaned up
-
-    if (images.length === 0) {
-      const firstError = results.find((r) => r.status === 'rejected')
-      const errMsg = firstError && firstError.status === 'rejected'
-        ? (firstError.reason as Error).message
-        : 'All generation attempts failed (output filter)'
-      const classified = classifyError(errMsg)
-      console.log(`[gen ${ts()}] ✗ ${classified.code} (${elapsed}s) — ${classified.message}`)
-      job.status = 'failed'
-      job.error = classified.message
-      job.errorCode = classified.code
-      job.retryable = classified.retryable
-      return
-    }
-
-    if (failedCount > 0) {
-      console.log(`[gen ${ts()}] ✓ ${images.length}/${count} image(s) saved, ${failedCount} failed (${elapsed}s)`)
-    } else {
-      console.log(`[gen ${ts()}] ✓ ${images.length} image(s) saved (${elapsed}s)`)
-    }
-    job.status = 'completed'
-    job.images = images
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    const classified = classifyError(msg)
-    console.log(`[gen ${ts()}] ✗ ${classified.code} — ${classified.message}`)
-    const job = jobs.get(jobId)
-    if (job) {
-      job.status = 'failed'
-      job.error = classified.message
-      job.errorCode = classified.code
-      job.retryable = classified.retryable
-    }
+    return decodeURIComponent(value)
+  } catch {
+    throw new HttpError(400, 'INVALID_PATH', 'URL path contains invalid encoding')
   }
 }
 
-// ── Vite plugin ────────────────────────────────────────────────────────
+async function readCapabilities(): Promise<CapabilitiesResponse> {
+  const reported = await getOAuthModels()
+  const reportedImageModels = reported.filter((model) => model.startsWith('gpt-image-'))
+  const reportedTextModels = reported.filter((model) => (
+    model.startsWith('gpt-') && !model.startsWith('gpt-image-')
+  ))
+  const textModels = reportedTextModels.length > 0
+    ? [...new Set(reportedTextModels)]
+    : FALLBACK_TEXT_MODELS
+  const imageModels = reportedImageModels.length > 0
+    ? [...new Set(reportedImageModels)]
+    : [DEFAULT_IMAGE_MODEL]
 
-/**
- * Vite plugin that serves the SupporDuck API.
- * Replaces the standalone Express server.
- */
+  return {
+    textModels,
+    imageModels,
+    defaults: {
+      textModel: textModels.includes(DEFAULT_TEXT_MODEL) ? DEFAULT_TEXT_MODEL : textModels[0],
+      imageModel: imageModels.includes(DEFAULT_IMAGE_MODEL) ? DEFAULT_IMAGE_MODEL : imageModels[0],
+    },
+    image: {
+      formats: [...IMAGE_FORMATS],
+      qualities: ['auto', 'low', 'medium', 'high'],
+      backgrounds: ['auto', 'opaque'],
+      maxImages: MAX_IMAGES_PER_JOB,
+      size: {
+        maxEdge: 3840,
+        minPixels: 655_360,
+        maxPixels: 8_294_400,
+        maxAspectRatio: 3,
+        multiple: 16,
+      },
+    },
+  }
+}
+
+function applyCapabilityFallbacks(
+  request: NormalizedGenerateRequest,
+  capabilities: CapabilitiesResponse,
+): NormalizedGenerateRequest {
+  const model = request.model === 'auto' || !capabilities.textModels.includes(request.model)
+    ? capabilities.defaults.textModel
+    : request.model
+  const imageModel = request.imageModel === 'auto' || !capabilities.imageModels.includes(request.imageModel)
+    ? capabilities.defaults.imageModel
+    : request.imageModel
+  return { ...request, model, imageModel }
+}
+
+function serveFile(
+  res: ServerResponse,
+  path: string,
+  contentType?: string,
+  cacheControl = 'public, max-age=31536000, immutable',
+): void {
+  res.writeHead(200, {
+    ...(contentType ? { 'Content-Type': contentType } : {}),
+    'Cache-Control': cacheControl,
+  })
+  createReadStream(path).on('error', (error) => {
+    if (!res.headersSent) sendRouteError(res, error)
+    else res.destroy(error)
+  }).pipe(res)
+}
+
+/** Serve generated images and their sidecars from the local image store. */
+function handleImageRoute(req: IncomingMessage, res: ServerResponse): void {
+  const url = new URL(req.url ?? '/', 'http://localhost')
+  const parts = url.pathname.split('/').filter(Boolean).map(decodePathPart)
+  if (parts.length < 1 || parts.length > 2) {
+    throw new HttpError(404, 'NOT_FOUND', 'Image not found')
+  }
+
+  const workspaceId = parts.length === 1 ? null : parts[0]
+  const filename = parts.length === 1 ? parts[0] : parts[1]
+  const filepath = resolveGeneratedImagePath(workspaceId, filename)
+  if (!filepath) throw new HttpError(400, 'INVALID_PATH', 'Invalid image path')
+
+  if (url.searchParams.has('meta')) {
+    const newMetaPath = getMetaPath(workspaceId, filename)
+    const legacyMetaPath = getImagePath(workspaceId, `${filename}.json`)
+    const metaPath = existsSync(newMetaPath) ? newMetaPath : legacyMetaPath
+    if (!existsSync(metaPath)) throw new HttpError(404, 'NOT_FOUND', 'Metadata not found')
+    serveFile(res, metaPath, 'application/json; charset=utf-8', 'no-store')
+    return
+  }
+
+  if (url.searchParams.has('thumb')) {
+    const thumbPath = getThumbPath(workspaceId, filename)
+    if (existsSync(thumbPath)) {
+      serveFile(res, thumbPath, 'image/webp')
+      return
+    }
+  }
+
+  if (!existsSync(filepath)) throw new HttpError(404, 'NOT_FOUND', 'Image not found')
+  const ext = filename.split('.').pop()?.toLowerCase()
+  const contentType = ext === 'jpeg' || ext === 'jpg'
+    ? 'image/jpeg'
+    : ext === 'webp' ? 'image/webp' : 'image/png'
+  serveFile(res, filepath, contentType)
+}
+
+/** Route the JSON API without introducing a second HTTP process or framework. */
+export type ApiRouteOptions = {
+  capabilities?: () => Promise<CapabilitiesResponse>
+}
+
+export async function handleApiRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  repository: JobRepository,
+  runner: JobRunner,
+  options: ApiRouteOptions = {},
+): Promise<boolean> {
+  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`)
+  const method = req.method ?? 'GET'
+
+  if (method === 'POST' && url.pathname === '/api/generate') {
+    const parsed = generateRequestSchema.safeParse(await readBody(req))
+    if (!parsed.success) {
+      json(res, 400, {
+        error: 'Generation parameters are invalid',
+        code: 'VALIDATION_ERROR',
+        details: parsed.error.issues.map((issue) => ({
+          path: issue.path.join('.'),
+          message: issue.message,
+        })),
+      } satisfies ErrorResponse)
+      return true
+    }
+
+    const capabilities = await (options.capabilities ?? readCapabilities)()
+    const request = applyCapabilityFallbacks(parsed.data, capabilities)
+    const job = repository.createJob(request)
+    runner.wake()
+    json(res, 202, { jobId: job.id })
+    return true
+  }
+
+  if (method === 'GET' && url.pathname === '/api/jobs') {
+    const ids = (url.searchParams.get('ids') ?? '').split(',').filter(Boolean).slice(0, 200)
+    const workspaceId = url.searchParams.get('workspaceId') || null
+    if (!isWorkspaceId(workspaceId)) {
+      throw new HttpError(400, 'INVALID_WORKSPACE', 'Invalid workspaceId')
+    }
+    const jobs = ids.length > 0
+      ? ids.flatMap((id) => {
+          const job = repository.getJob(id)
+          return job ? [job] : []
+        })
+      : repository.listJobs(workspaceId)
+    const response: JobsResponse = {
+      jobs,
+      byId: ids.length > 0
+        ? repository.getJobsByIds(ids)
+        : Object.fromEntries(jobs.map((job) => [job.id, job])),
+    }
+    json(res, 200, response)
+    return true
+  }
+
+  if (method === 'POST' && url.pathname === '/api/jobs/import-legacy') {
+    const parsed = legacyImportSchema.safeParse(await readBody(req))
+    if (!parsed.success) {
+      throw new HttpError(400, 'INVALID_LEGACY_JOBS', 'Legacy jobs are invalid')
+    }
+    const imported = parsed.data.jobs.map((job) => (
+      repository.importLegacyJob(job satisfies LegacyJobImport)
+    ))
+    json(res, 200, { imported: imported.length })
+    return true
+  }
+
+  const jobAction = /^\/api\/jobs\/([^/]+)\/(cancel|retry)$/.exec(url.pathname)
+  if (method === 'POST' && jobAction) {
+    const jobId = decodePathPart(jobAction[1])
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(jobId)) {
+      throw new HttpError(400, 'INVALID_JOB_ID', 'Invalid job ID')
+    }
+    if (jobAction[2] === 'cancel') {
+      if (!runner.cancel(jobId)) throw new HttpError(409, 'NOT_CANCELLABLE', 'Job cannot be cancelled')
+      json(res, 200, { job: repository.getJob(jobId) })
+      return true
+    }
+
+    const retryBody = z.object({ scope: z.enum(['failed', 'all']).default('failed') })
+      .safeParse(await readBody(req))
+    if (!retryBody.success) {
+      throw new HttpError(400, 'INVALID_RETRY_SCOPE', 'Retry scope must be failed or all')
+    }
+    const job = runner.retry(jobId, retryBody.data.scope)
+    if (!job) throw new HttpError(409, 'NOT_RETRYABLE', 'Job has no items to retry')
+    json(res, 202, { jobId: job.id, job })
+    return true
+  }
+
+  const jobDelete = /^\/api\/jobs\/([^/]+)$/.exec(url.pathname)
+  if (method === 'DELETE' && jobDelete) {
+    const jobId = decodePathPart(jobDelete[1])
+    if (!repository.deleteJob(jobId)) {
+      throw new HttpError(409, 'NOT_DELETABLE', 'Only terminal jobs can be removed')
+    }
+    json(res, 200, { ok: true })
+    return true
+  }
+
+  if (method === 'GET' && url.pathname === '/api/capabilities') {
+    json(res, 200, await readCapabilities())
+    return true
+  }
+
+  if (method === 'GET' && url.pathname === '/api/health') {
+    const oauth = await ensureOAuthReady()
+    const health: HealthResponse = {
+      ok: oauth.ready,
+      server: 'ready',
+      database: 'ready',
+      queue: { active: runner.getActiveCount(), maxConcurrent: MAX_CONCURRENT },
+      oauth: {
+        ready: oauth.ready,
+        ownership: oauth.ownership,
+        version: oauth.version,
+        error: oauth.error,
+      },
+    }
+    json(res, health.ok ? 200 : 503, health)
+    return true
+  }
+
+  if (method === 'POST' && url.pathname === '/api/open-folder') {
+    const body = await readBody(req)
+    if (!body || typeof body !== 'object') {
+      throw new HttpError(400, 'INVALID_REQUEST', 'Request body must be an object')
+    }
+    const input = body as Record<string, unknown>
+    const workspaceId = typeof input.workspaceId === 'string' ? input.workspaceId : null
+    const filename = typeof input.filename === 'string' ? input.filename : ''
+    if (!filename) throw new HttpError(400, 'MISSING_FILENAME', 'filename is required')
+    const filepath = resolveGeneratedImagePath(workspaceId, filename)
+    if (!filepath) throw new HttpError(400, 'INVALID_PATH', 'Invalid image path')
+    if (!existsSync(filepath)) throw new HttpError(404, 'NOT_FOUND', 'Image not found')
+
+    try {
+      await openInFileManager(filepath)
+      console.log(`[storage] Opened folder for ${filename}`)
+      json(res, 200, { ok: true })
+    } catch (error) {
+      console.error(`[storage] Failed to open folder for ${filename}:`, error)
+      throw new HttpError(500, 'OPEN_FOLDER_FAILED', 'Failed to open folder')
+    }
+    return true
+  }
+
+  if (method === 'GET' && url.pathname === '/api/history/image') {
+    const workspaceId = url.searchParams.get('workspaceId') || null
+    const filename = url.searchParams.get('filename') ?? ''
+    const filepath = resolveGeneratedImagePath(workspaceId, filename)
+    if (!filepath) throw new HttpError(400, 'INVALID_PATH', 'Invalid image path')
+    if (!existsSync(filepath)) throw new HttpError(404, 'NOT_FOUND', 'Image not found')
+    serveFile(res, filepath)
+    return true
+  }
+
+  if (method === 'GET' && url.pathname === '/api/history') {
+    const workspaceId = url.searchParams.get('workspaceId') || null
+    if (!isWorkspaceId(workspaceId)) {
+      throw new HttpError(400, 'INVALID_WORKSPACE', 'Invalid workspaceId')
+    }
+    json(res, 200, { entries: await loadHistory(workspaceId) })
+    return true
+  }
+
+  return false
+}
+
+/** Vite plugin hosting the SupporDuck API and durable queue in one process. */
 export function apiPlugin(): Plugin {
   return {
     name: 'supporduck-api',
 
     configureServer(server) {
-      // Start OAuth proxy child process
-      startOAuthProxy(OAUTH_PROXY_PORT)
+      const repository = new JobRepository()
+      const generation = new GenerationService(repository)
+      const runner = new JobRunner(
+        repository,
+        (item, signal) => generation.execute(item, signal),
+        { maxConcurrent: MAX_CONCURRENT },
+      )
+      runner.start()
+      void startOAuthProxy(OAUTH_PROXY_PORT)
+      void migrateExistingThumbnails()
 
-      // Generate thumbnails for existing images (runs in background)
-      migrateExistingThumbnails()
-
-      // ── Static image & metadata serving ────────────────────────────
-      // Serves generated images and their JSON sidecars from disk.
-      // URL: /images/{workspaceId}/{filename}
-      // For metadata: /images/{workspaceId}/{filename}?meta
       server.middlewares.use('/images', (req: IncomingMessage, res: ServerResponse, next) => {
         if (req.method !== 'GET') return next()
-        const urlParts = (req.url ?? '').split('?')
-        const pathname = urlParts[0]
-        const query = urlParts[1] ?? ''
-        const parts = pathname.split('/').filter(Boolean)
-        if (parts.length < 1) return next()
-
-        let workspaceId: string | null
-        let filename: string
-        if (parts.length === 1) {
-          workspaceId = null
-          filename = parts[0]
-        } else {
-          workspaceId = decodeURIComponent(parts[0])
-          filename = parts[1]
-        }
-
-        // Metadata sidecar request: ?meta
-        if (query === 'meta') {
-          // Try .meta/ subdirectory first, then legacy root
-          const newMetaPath = getMetaPath(workspaceId, filename)
-          const legacyMetaPath = getImagePath(workspaceId, `${filename}.json`)
-          const metaPath = existsSync(newMetaPath) ? newMetaPath : legacyMetaPath
-          if (!existsSync(metaPath)) {
-            json(res, 404, { error: 'Metadata not found' })
-            return
-          }
-          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
-          createReadStream(metaPath).pipe(res)
-          return
-        }
-
-        // Thumbnail request: ?thumb
-        if (query === 'thumb') {
-          const thumbPath = getThumbPath(workspaceId, filename)
-          if (existsSync(thumbPath)) {
-            res.writeHead(200, { 'Content-Type': 'image/webp', 'Cache-Control': 'public, max-age=31536000, immutable' })
-            createReadStream(thumbPath).pipe(res)
-            return
-          }
-          // Fallback: serve original if no thumbnail exists yet
-        }
-
-        const filepath = getImagePath(workspaceId, filename)
-        if (!existsSync(filepath)) {
-          json(res, 404, { error: 'Image not found' })
-          return
-        }
-
-        const ext = filename.split('.').pop()?.toLowerCase()
-        const mime = ext === 'jpeg' || ext === 'jpg' ? 'image/jpeg'
-          : ext === 'webp' ? 'image/webp'
-          : 'image/png'
-        res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'public, max-age=31536000, immutable' })
-        createReadStream(filepath).pipe(res)
-      })
-
-      // POST /api/open-folder -- open generated image in the OS file manager
-      server.middlewares.use('/api/open-folder', async (req: IncomingMessage, res: ServerResponse, next) => {
-        if (req.method !== 'POST') return next()
-
-        const body = await readBody(req)
-        const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId : null
-        const filename = typeof body.filename === 'string' ? body.filename : ''
-
-        if (!filename) {
-          json(res, 400, { error: 'filename is required' })
-          return
-        }
-        if (workspaceId && (workspaceId.includes('/') || workspaceId.includes('\\') || workspaceId.includes('..'))) {
-          json(res, 400, { error: 'Invalid workspaceId' })
-          return
-        }
-        const filepath = resolveGeneratedImagePath(workspaceId, filename)
-        if (!filepath) {
-          json(res, 400, { error: 'Invalid filename' })
-          return
-        }
-
-        if (!existsSync(filepath)) {
-          json(res, 404, { error: 'Image not found' })
-          return
-        }
-
         try {
-          await openInFileManager(filepath)
-          console.log(`[storage] Opened folder for ${filename}`)
-          json(res, 200, { ok: true })
+          handleImageRoute(req, res)
         } catch (error) {
-          console.error(`[storage] Failed to open folder for ${filename}:`, error)
-          json(res, 500, { error: 'Failed to open folder' })
+          sendRouteError(res, error)
         }
       })
 
-      // POST /api/generate — accept job and return immediately
-      server.middlewares.use('/api/generate', async (req: IncomingMessage, res: ServerResponse, next) => {
-        if (req.method !== 'POST') return next()
-
-        const body = await readBody(req)
-        const { prompt, n, requestId } = body as Record<string, unknown>
-
-        if (!prompt) {
-          json(res, 400, { error: 'Prompt is required' })
-          return
-        }
-
-        const jobId = (requestId as string) || `job_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
-        const count = Math.min(Math.max(parseInt(String(n)) || 1, 1), 8)
-
-        // Register job and start processing in background
-        jobs.set(jobId, {
-          status: 'generating',
-          images: [],
-          requestedCount: count,
-          error: null,
-          errorCode: null,
-          retryable: false,
-          createdAt: Date.now(),
-        })
-
-        // Fire and forget — don't await
-        processJob(jobId, body)
-
-        json(res, 202, { jobId })
+      server.middlewares.use((req: IncomingMessage, res: ServerResponse, next) => {
+        if (!(req.url ?? '').startsWith('/api/')) return next()
+        void handleApiRoute(req, res, repository, runner)
+          .then((handled) => {
+            if (!handled) next()
+          })
+          .catch((error: unknown) => sendRouteError(res, error))
       })
 
-      // GET /api/jobs?ids=id1,id2,... — poll for job status
-      server.middlewares.use('/api/jobs', async (req: IncomingMessage, res: ServerResponse, next) => {
-        if (req.method !== 'GET') return next()
-
-        const url = new URL(req.url ?? '/', `http://${req.headers.host}`)
-        const idsParam = url.searchParams.get('ids')
-
-        if (!idsParam) {
-          json(res, 400, { error: 'ids query parameter is required' })
-          return
-        }
-
-        const ids = idsParam.split(',').filter(Boolean)
-        const result: Record<string, Job | null> = {}
-
-        for (const id of ids) {
-          result[id] = jobs.get(id) ?? null
-        }
-
-        json(res, 200, { jobs: result })
-      })
-
-      // GET /api/history
-      server.middlewares.use('/api/history', async (req: IncomingMessage, res: ServerResponse, next) => {
-        if (req.method !== 'GET') return next()
-
-        const url = new URL(req.url ?? '/', `http://${req.headers.host}`)
-
-        // /api/history/image?workspaceId=...&filename=...
-        if (url.pathname === '/api/history/image') {
-          const workspaceId = url.searchParams.get('workspaceId') || null
-          const filename = url.searchParams.get('filename')
-
-          if (!filename) {
-            json(res, 400, { error: 'filename is required' })
-            return
-          }
-
-          const filepath = getImagePath(workspaceId, filename)
-          if (!existsSync(filepath)) {
-            json(res, 404, { error: 'Image not found' })
-            return
-          }
-
-          res.writeHead(200)
-          createReadStream(filepath).pipe(res)
-          return
-        }
-
-        // /api/history?workspaceId=...
-        try {
-          const workspaceId = url.searchParams.get('workspaceId') || null
-          const entries = await loadHistory(workspaceId)
-          json(res, 200, { entries })
-        } catch {
-          json(res, 500, { error: 'Failed to load history' })
-        }
-      })
+      let cleanedUp = false
+      const cleanup = async (): Promise<void> => {
+        if (cleanedUp) return
+        cleanedUp = true
+        await runner.stop()
+        repository.close()
+        await stopOAuthProxy()
+      }
+      server.httpServer?.once('close', () => { void cleanup() })
     },
   }
 }

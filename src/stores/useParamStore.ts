@@ -1,5 +1,11 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
+import {
+  DEFAULT_IMAGE_MODEL,
+  DEFAULT_TEXT_MODEL,
+  validateImageSize,
+  type ImageFormat,
+} from '../shared/contracts.ts'
 
 /** Available option values for generation parameters. */
 export const PARAM_OPTIONS = {
@@ -29,7 +35,6 @@ export const PARAM_OPTIONS = {
   ],
   background: [
     { value: 'auto', label: 'Auto' },
-    { value: 'transparent', label: 'Transparent' },
     { value: 'opaque', label: 'Opaque' },
   ],
   moderation: [
@@ -41,36 +46,29 @@ export const PARAM_OPTIONS = {
     { value: 'direct', label: 'Direct (as-is)' },
   ],
   model: [
-    { value: 'gpt-5.4-mini', label: 'gpt-5.4-mini' },
-    { value: 'gpt-5.4', label: 'gpt-5.4' },
-    { value: 'gpt-5.5', label: 'gpt-5.5' },
+    { value: 'gpt-5.6-terra', label: 'gpt-5.6-terra' },
+    { value: 'gpt-5.6-sol', label: 'gpt-5.6-sol' },
+    { value: 'gpt-5.6-luna', label: 'gpt-5.6-luna' },
   ],
   imageModel: [
-    { value: 'auto', label: 'Auto' },
     { value: 'gpt-image-2', label: 'gpt-image-2' },
-    { value: 'gpt-image-1.5', label: 'gpt-image-1.5' },
-    { value: 'gpt-image-1', label: 'gpt-image-1' },
-    { value: 'gpt-image-1-mini', label: 'gpt-image-1-mini' },
   ],
 } as const
 
-/** Validate a custom size: both dimensions must be multiples of 16, min 256, max total ~8MP. */
+/** Validate a custom size against the current gpt-image-2 size contract. */
 export function validateCustomSize(w: number, h: number): string | null {
   if (!Number.isInteger(w) || !Number.isInteger(h)) return 'Width and height must be integers'
-  if (w < 256 || h < 256) return 'Minimum dimension is 256px'
-  if (w % 16 !== 0 || h % 16 !== 0) return 'Width and height must be multiples of 16'
-  if (w * h > 8_294_400) return `Total pixels (${(w * h / 1_000_000).toFixed(1)}MP) exceeds 8.3MP limit`
-  return null
+  return validateImageSize(`${w}x${h}`).error
 }
 
 export type ParamState = {
-  quality: string
+  quality: 'auto' | 'low' | 'medium' | 'high'
   size: string
   customWidth: number
   customHeight: number
-  format: string
-  background: string
-  moderation: string
+  format: ImageFormat
+  background: 'auto' | 'opaque' | 'transparent'
+  moderation: 'auto' | 'low'
   mode: 'auto' | 'direct'
   model: string
   imageModel: string
@@ -97,8 +95,8 @@ const DEFAULTS: Omit<ParamState, 'setParam' | 'resetAll'> = {
   background: 'auto',
   moderation: 'auto',
   mode: 'auto',
-  model: 'gpt-5.4-mini',
-  imageModel: 'auto',
+  model: DEFAULT_TEXT_MODEL,
+  imageModel: DEFAULT_IMAGE_MODEL,
   n: 1,
   outputCompression: 90,
   references: [],

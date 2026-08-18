@@ -1,14 +1,16 @@
-import { mkdir, writeFile, readdir, readFile, rename } from 'fs/promises'
+import { mkdir, writeFile, readdir, readFile, rename, unlink } from 'fs/promises'
 import { existsSync } from 'fs'
 import { randomBytes } from 'crypto'
-import { join } from 'path'
+import { basename, join } from 'path'
 import { homedir } from 'os'
 import sharp from 'sharp'
+import type { ImageFormat } from '../shared/contracts.ts'
 
 const BASE_DIR = join(homedir(), '.supporduck', 'generated')
 const THUMB_SIZE = 256
 const META_SUBDIR = '.meta'
 const THUMB_SUBDIR = '.thumbs'
+const pendingMetadataEnrichments = new Set<string>()
 
 /**
  * Get the storage directory for a workspace (or scratchpad).
@@ -18,6 +20,7 @@ function getWorkspaceDir(workspaceId: string | null): string {
 }
 
 export type ImageMeta = {
+  schemaVersion?: 2
   filename: string
   prompt: string
   userPrompt: string
@@ -30,12 +33,26 @@ export type ImageMeta = {
   outputCompression: number | null
   moderation: string
   model: string
+  imageModel?: string
   provider: string
   workspaceId: string | null
   createdAt: number
   usage: Record<string, unknown> | null
   webSearchCalls: number
   responseId: string | null
+  requested?: {
+    size: string
+    format: ImageFormat
+    model: string
+    imageModel: string
+  }
+  actual?: {
+    width: number | null
+    height: number | null
+    format: ImageFormat | null
+    model: string | null
+  }
+  warningCodes?: string[]
 }
 
 export type SaveImageOpts = {
@@ -52,10 +69,125 @@ export type SaveImageOpts = {
   outputCompression?: number | null
   moderation: string
   model: string
+  imageModel: string
   workspaceId: string | null
   usage: Record<string, unknown> | null
   webSearchCalls: number
   responseId: string | null
+}
+
+function normalizeFormat(format: string | undefined): ImageFormat | null {
+  if (format === 'png' || format === 'webp') return format
+  if (format === 'jpeg' || format === 'jpg') return 'jpeg'
+  return null
+}
+
+export type ImageOutputInspection = {
+  width: number | null
+  height: number | null
+  format: ImageFormat | null
+  warningCodes: string[]
+}
+
+/** Inspect provider bytes without modifying them and compare them with the request. */
+export async function inspectImageOutput(
+  image: Buffer,
+  requestedSize: string,
+  requestedFormat: ImageFormat,
+): Promise<ImageOutputInspection> {
+  const metadata = await sharp(image).metadata()
+  const actualFormat = normalizeFormat(metadata.format)
+  const actualSize = metadata.width && metadata.height
+    ? `${metadata.width}x${metadata.height}`
+    : null
+  const warningCodes: string[] = []
+  if (requestedSize !== 'auto' && actualSize && actualSize !== requestedSize) {
+    warningCodes.push('OUTPUT_SIZE_MISMATCH')
+  }
+  if (actualFormat && actualFormat !== requestedFormat) {
+    warningCodes.push('OUTPUT_FORMAT_MISMATCH')
+  }
+  return {
+    width: metadata.width ?? null,
+    height: metadata.height ?? null,
+    format: actualFormat,
+    warningCodes,
+  }
+}
+
+async function writeAtomic(path: string, data: Buffer | string): Promise<void> {
+  const tempPath = `${path}.${randomBytes(4).toString('hex')}.tmp`
+  try {
+    await writeFile(tempPath, data)
+    await rename(tempPath, path)
+  } catch (error) {
+    await unlink(tempPath).catch(() => undefined)
+    throw error
+  }
+}
+
+/** Enrich legacy sidecars after serving them so history loading stays responsive. */
+function queueLegacyMetadataEnrichment(
+  workspaceDir: string,
+  metaPath: string,
+  meta: ImageMeta,
+): void {
+  if (
+    meta.schemaVersion === 2 &&
+    meta.requested &&
+    meta.actual &&
+    Array.isArray(meta.warningCodes)
+  ) return
+  if (pendingMetadataEnrichments.has(metaPath)) return
+  if (basename(meta.filename) !== meta.filename) return
+
+  pendingMetadataEnrichments.add(metaPath)
+  void (async () => {
+    const imagePath = join(workspaceDir, meta.filename)
+    if (!existsSync(imagePath)) return
+
+    const imageMetadata = await sharp(imagePath).metadata()
+    const requestedFormat = meta.requested?.format ?? normalizeFormat(meta.format) ?? 'png'
+    const actualFormat = normalizeFormat(imageMetadata.format)
+    const requestedSize = meta.requested?.size ?? meta.size
+    const actualSize = imageMetadata.width && imageMetadata.height
+      ? `${imageMetadata.width}x${imageMetadata.height}`
+      : null
+    const imageModel = meta.imageModel ?? meta.requested?.imageModel ?? 'unknown'
+    const warningCodes = new Set(meta.warningCodes ?? [])
+
+    if (requestedSize !== 'auto' && actualSize && requestedSize !== actualSize) {
+      warningCodes.add('OUTPUT_SIZE_MISMATCH')
+    }
+    if (actualFormat && requestedFormat !== actualFormat) {
+      warningCodes.add('OUTPUT_FORMAT_MISMATCH')
+    }
+
+    const enriched: ImageMeta = {
+      ...meta,
+      schemaVersion: 2,
+      format: actualFormat ?? requestedFormat,
+      imageModel,
+      requested: {
+        size: requestedSize,
+        format: requestedFormat,
+        model: meta.requested?.model ?? meta.model,
+        imageModel,
+      },
+      actual: {
+        width: imageMetadata.width ?? null,
+        height: imageMetadata.height ?? null,
+        format: actualFormat,
+        model: meta.actual?.model ?? (imageModel === 'unknown' ? null : imageModel),
+      },
+      warningCodes: [...warningCodes],
+    }
+    await writeAtomic(metaPath, JSON.stringify(enriched, null, 2))
+  })().catch((error: unknown) => {
+    console.warn(`[storage] Failed to enrich metadata for ${meta.filename}:`, error)
+  }).finally(() => {
+    pendingMetadataEnrichments.delete(metaPath)
+  })
 }
 
 /**
@@ -105,21 +237,25 @@ export async function saveGeneratedImage(
     mkdir(thumbDir, { recursive: true }),
   ])
 
-  const format = opts.format ?? 'png'
+  const requestedFormat = normalizeFormat(opts.format) ?? 'png'
   const rand = randomBytes(4).toString('hex')
-  const filename = `${Date.now()}_${rand}.${format}`
-  const filepath = join(dir, filename)
-
   const imgBuffer = Buffer.from(b64, 'base64')
-  await writeFile(filepath, imgBuffer)
+  const inspection = await inspectImageOutput(imgBuffer, opts.size, requestedFormat)
+  const actualFormat = inspection.format ?? requestedFormat
+  const filename = `${Date.now()}_${rand}.${actualFormat}`
+  const filepath = join(dir, filename)
+  await writeAtomic(filepath, imgBuffer)
 
   // Generate thumbnail (non-blocking — don't await to keep save fast)
   const thumbPath = join(thumbDir, getThumbFilename(filename))
-  generateThumbnail(imgBuffer).then(async (thumb) => {
+  void generateThumbnail(imgBuffer).then(async (thumb) => {
     if (thumb) await writeFile(thumbPath, thumb)
+  }).catch((error: unknown) => {
+    console.warn(`[storage] Failed to save thumbnail for ${filename}:`, error)
   })
 
   const meta: ImageMeta = {
+    schemaVersion: 2,
     filename,
     prompt: opts.prompt,
     userPrompt: opts.userPrompt,
@@ -127,20 +263,34 @@ export async function saveGeneratedImage(
     mode: opts.mode,
     quality: opts.quality,
     size: opts.size,
-    format,
+    format: actualFormat,
     background: opts.background ?? null,
     outputCompression: opts.outputCompression ?? null,
     moderation: opts.moderation,
     model: opts.model,
+    imageModel: opts.imageModel,
     provider: 'oauth',
     workspaceId: opts.workspaceId,
     createdAt: Date.now(),
     usage: opts.usage,
     webSearchCalls: opts.webSearchCalls,
     responseId: opts.responseId,
+    requested: {
+      size: opts.size,
+      format: requestedFormat,
+      model: opts.model,
+      imageModel: opts.imageModel,
+    },
+    actual: {
+      width: inspection.width,
+      height: inspection.height,
+      format: actualFormat,
+      model: opts.imageModel,
+    },
+    warningCodes: inspection.warningCodes,
   }
 
-  await writeFile(join(metaDir, `${filename}.json`), JSON.stringify(meta, null, 2))
+  await writeAtomic(join(metaDir, `${filename}.json`), JSON.stringify(meta, null, 2))
 
   return meta
 }
@@ -163,7 +313,9 @@ export async function loadHistory(workspaceId: string | null): Promise<ImageMeta
     for (const jf of jsonFiles) {
       try {
         const raw = await readFile(join(metaDir, jf), 'utf-8')
-        entries.push(JSON.parse(raw) as ImageMeta)
+        const meta = JSON.parse(raw) as ImageMeta
+        entries.push(meta)
+        queueLegacyMetadataEnrichment(dir, join(metaDir, jf), meta)
       } catch {
         // Skip corrupted metadata files
       }
@@ -183,6 +335,7 @@ export async function loadHistory(workspaceId: string | null): Promise<ImageMeta
         const meta = JSON.parse(raw) as ImageMeta
         if (!existingFilenames.has(meta.filename)) {
           entries.push(meta)
+          queueLegacyMetadataEnrichment(dir, join(dir, jf), meta)
         }
       } catch {
         // Skip corrupted metadata files

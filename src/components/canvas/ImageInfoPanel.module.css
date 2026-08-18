@@ -20,7 +20,7 @@
   position: relative;
   width: min(420px, 90%);
   height: 100%;
-  background: var(--surface-0);
+  background: var(--bg-secondary);
   border-left: 1px solid var(--border-subtle);
   overflow-y: auto;
   animation: slideIn var(--duration-normal) var(--ease-out);
@@ -120,6 +120,21 @@
 .copyBtn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.copyError,
+.warning,
+.paramWarning {
+  color: var(--warning);
+}
+
+.copyError {
+  font-size: var(--text-xs);
+}
+
+.warning {
+  font-size: var(--text-xs);
+  line-height: 1.5;
 }
 
 /* ── Prompt block ── */

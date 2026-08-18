@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
+import { Check, Copy, X } from 'lucide-react'
 import { apiLoadImageMeta } from '../../api/client.ts'
 import styles from './ImageInfoPanel.module.css'
 
@@ -50,7 +51,21 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
   const meta = isCurrent ? loadState.meta : null
   const error = isCurrent ? loadState.error : null
 
-  const usage = meta?.usage as Record<string, unknown> | null
+  const usage = meta?.usage && typeof meta.usage === 'object'
+    ? meta.usage as Record<string, unknown>
+    : null
+  const requested = meta?.requested && typeof meta.requested === 'object'
+    ? meta.requested as Record<string, unknown>
+    : null
+  const actual = meta?.actual && typeof meta.actual === 'object'
+    ? meta.actual as Record<string, unknown>
+    : null
+  const actualSize = typeof actual?.width === 'number' && typeof actual.height === 'number'
+    ? `${actual.width}×${actual.height}`
+    : 'Unknown'
+  const warnings = Array.isArray(meta?.warningCodes)
+    ? meta.warningCodes.filter((warning): warning is string => typeof warning === 'string')
+    : []
 
   return (
     <div className={styles.overlay}>
@@ -60,7 +75,7 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
         <div className={styles.header}>
           <span className={styles.title}>Image Info</span>
           <button className={styles.closeBtn} onClick={onClose} type="button" aria-label="Close">
-            ✕
+            <X size={16} aria-hidden="true" />
           </button>
         </div>
 
@@ -95,17 +110,25 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
             <div className={styles.section}>
               <span className={styles.sectionLabel}>Parameters</span>
               <div className={styles.paramsGrid}>
-                <Param label="Model" value={meta.model as string} />
+                <Param label="Prompt Model" value={(requested?.model as string) || (meta.model as string)} />
+                <Param label="Image Model" value={(actual?.model as string) || (requested?.imageModel as string) || (meta.imageModel as string)} />
                 <Param label="Quality" value={meta.quality as string} />
-                <Param label="Size" value={meta.size as string} />
+                <Param label="Requested Size" value={(requested?.size as string) || (meta.size as string)} />
+                <Param label="Actual Size" value={actualSize} warning={warnings.includes('OUTPUT_SIZE_MISMATCH')} />
                 <Param label="Mode" value={meta.mode as string} />
-                <Param label="Format" value={meta.format as string} />
+                <Param label="Requested Format" value={(requested?.format as string) || (meta.format as string)} />
+                <Param label="Actual Format" value={(actual?.format as string) || (meta.format as string)} warning={warnings.includes('OUTPUT_FORMAT_MISMATCH')} />
                 <Param label="Background" value={(meta.background as string) || 'auto'} />
                 <Param label="Moderation" value={meta.moderation as string} />
                 {typeof meta.outputCompression === 'number' && (
                   <Param label="Compression" value={`${meta.outputCompression}%`} />
                 )}
               </div>
+              {warnings.length > 0 && (
+                <p className={styles.warning} role="status">
+                  The provider output differs from the request. The original image was preserved unchanged.
+                </p>
+              )}
             </div>
 
             {/* Usage */}
@@ -143,13 +166,18 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
 
 /** Prompt section with copy button. */
 function PromptSection({ label, text }: { label: string; text: string }) {
-  const [copied, setCopied] = useState(false)
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
 
   const handleCopy = useCallback(() => {
-    navigator.clipboard.writeText(text).then(() => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-    })
+    navigator.clipboard.writeText(text)
+      .then(() => {
+        setCopyState('copied')
+        setTimeout(() => setCopyState('idle'), 1500)
+      })
+      .catch(() => {
+        setCopyState('failed')
+        setTimeout(() => setCopyState('idle'), 2000)
+      })
   }, [text])
 
   return (
@@ -160,22 +188,26 @@ function PromptSection({ label, text }: { label: string; text: string }) {
           className={styles.copyBtn}
           type="button"
           onClick={handleCopy}
-          title="Copy to clipboard"
+          title={copyState === 'failed' ? 'Copy failed' : 'Copy to clipboard'}
+          aria-label={copyState === 'failed' ? 'Copy failed' : 'Copy to clipboard'}
         >
-          {copied ? '✓' : '📋'}
+          {copyState === 'copied'
+            ? <Check size={14} aria-hidden="true" />
+            : <Copy size={14} aria-hidden="true" />}
         </button>
       </div>
+      {copyState === 'failed' && <span className={styles.copyError} role="alert" aria-live="polite">Copy failed</span>}
       <div className={styles.promptBlock}>{text}</div>
     </div>
   )
 }
 
 /** Single parameter display. */
-function Param({ label, value }: { label: string; value: string }) {
+function Param({ label, value, warning = false }: { label: string; value: string; warning?: boolean }) {
   return (
     <div className={styles.paramItem}>
       <span className={styles.paramLabel}>{label}</span>
-      <span className={styles.paramValue}>{value || '—'}</span>
+      <span className={`${styles.paramValue} ${warning ? styles.paramWarning : ''}`}>{value || '—'}</span>
     </div>
   )
 }

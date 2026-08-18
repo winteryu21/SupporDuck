@@ -7,122 +7,153 @@ export type ErrorCode =
   | 'AUTH_CHATGPT_EXPIRED'
   | 'AUTH_API_KEY_INVALID'
   | 'NETWORK_FAILED'
+  | 'TIMEOUT'
   | 'OAUTH_UNAVAILABLE'
   | 'UPSTREAM_5XX'
+  | 'CANCELLED'
   | 'UNKNOWN'
 
-type ClassifiedError = {
+export type ClassifiedError = {
   code: ErrorCode
   status: number
   message: string
   retryable: boolean
+  retryAfterMs: number | null
 }
 
-/**
- * Try to extract a meaningful message from JSON embedded in the raw error string.
- * e.g. `OAuth proxy returned 429: {"error":{"type":"usage_limit_reached","message":"..."}}`
- */
-function extractJsonMessage(raw: string): string | null {
+type ErrorDetails = {
+  raw: string
+  status: number | null
+  code: string | null
+  retryAfterMs: number | null
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function parseEmbeddedError(raw: string): { message: string | null; code: string | null } {
   const jsonStart = raw.indexOf('{')
-  if (jsonStart === -1) return null
+  if (jsonStart === -1) return { message: null, code: null }
 
   try {
-    const parsed = JSON.parse(raw.slice(jsonStart))
-    if (parsed?.error?.message) return parsed.error.message as string
-    if (parsed?.error?.type) return parsed.error.type as string
-    if (parsed?.message) return parsed.message as string
+    const parsed = JSON.parse(raw.slice(jsonStart)) as unknown
+    if (!isRecord(parsed)) return { message: null, code: null }
+    const error = isRecord(parsed.error) ? parsed.error : parsed
+    return {
+      message: typeof error.message === 'string' ? error.message : null,
+      code: typeof error.code === 'string'
+        ? error.code
+        : typeof error.type === 'string' ? error.type : null,
+    }
   } catch {
-    // Not valid JSON
+    return { message: null, code: null }
   }
-  return null
 }
 
-/**
- * Classify an error message into a known error category.
- * `retryable` indicates whether the client should auto-retry.
- */
-export function classifyError(raw: string): ClassifiedError {
-  const msg = raw.toLowerCase()
-  const jsonMsg = extractJsonMessage(raw)
+function getDetails(error: unknown): ErrorDetails {
+  if (typeof error === 'string') {
+    const embedded = parseEmbeddedError(error)
+    return { raw: embedded.message ?? error, status: null, code: embedded.code, retryAfterMs: null }
+  }
 
-  // Log raw error for debugging — helps distinguish misclassifications
-  console.log(`[classify] raw: ${raw.slice(0, 200)}`)
-
-  // ── SSE stream errors (highest priority — most specific) ─────────
-  // Format from stream-parser: "Stream error [code]: message"
-  if (msg.includes('stream error')) {
-    // Image generation specifically failed (safety/content filter)
-    if (msg.includes('image_generation_failed')) {
-      return { code: 'SAFETY_REFUSAL', status: 422, retryable: true, message: 'Image generation blocked by safety filter.' }
+  if (error instanceof Error) {
+    const record = error as Error & Record<string, unknown>
+    const embedded = parseEmbeddedError(error.message)
+    return {
+      raw: embedded.message ?? error.message,
+      status: typeof record.status === 'number' ? record.status : null,
+      code: typeof record.code === 'string' ? record.code : embedded.code,
+      retryAfterMs: typeof record.retryAfterMs === 'number' ? record.retryAfterMs : null,
     }
-    // Rate limit hit during stream
-    if (msg.includes('rate_limit_error') || msg.includes('rate_limit')) {
-      return { code: 'RATE_LIMITED', status: 429, retryable: false, message: 'Rate limited. Please wait and try again.' }
-    }
-    // OpenAI masks image safety/content filter rejections as server_error
-    if (msg.includes('server_error')) {
-      return { code: 'SAFETY_REFUSAL', status: 422, retryable: true, message: 'Likely blocked by safety filter.' }
-    }
-    // Invalid request surfaced via stream
-    if (msg.includes('invalid_request_error')) {
-      return { code: 'BAD_REQUEST', status: 400, retryable: false, message: jsonMsg ?? 'Invalid request parameters.' }
-    }
-    // Unknown stream error — retryable since it may be transient
-    return { code: 'UPSTREAM_5XX', status: 502, retryable: true, message: `Stream error: ${raw.slice(0, 100)}` }
   }
 
-  // ── HTTP-level errors from OAuth proxy ───────────────────────────
+  return { raw: String(error), status: null, code: null, retryAfterMs: null }
+}
 
-  // Rate limiting (429)
-  if (msg.includes('429') || msg.includes('rate_limit') || msg.includes('rate limit')) {
-    return { code: 'RATE_LIMITED', status: 429, retryable: false, message: 'Rate limited. Please wait and try again.' }
+function result(
+  code: ErrorCode,
+  status: number,
+  message: string,
+  retryable: boolean,
+  retryAfterMs: number | null,
+): ClassifiedError {
+  return { code, status, message, retryable, retryAfterMs }
+}
+
+/** Classify provider failures using stable codes and HTTP status before text fallbacks. */
+export function classifyError(error: unknown): ClassifiedError {
+  const details = getDetails(error)
+  const msg = details.raw.toLowerCase()
+  const code = details.code?.toLowerCase() ?? ''
+  const retryAfterMs = details.retryAfterMs
+
+  if (msg.includes('abort') || code === 'cancelled') {
+    return result('CANCELLED', 499, 'Generation cancelled.', false, null)
   }
 
-  // Usage / billing limit
-  if (msg.includes('usage_limit') || msg.includes('billing') || msg.includes('quota') || msg.includes('insufficient_quota')) {
-    return { code: 'USAGE_LIMIT', status: 429, retryable: false, message: jsonMsg ?? 'Usage limit reached. Check your OpenAI plan.' }
+  if (
+    code.includes('usage_limit') || code.includes('insufficient_quota') ||
+    msg.includes('usage limit') || msg.includes('billing') || msg.includes('quota')
+  ) {
+    return result('USAGE_LIMIT', 429, details.raw || 'Usage limit reached.', false, null)
   }
 
-  // Moderation
-  if (msg.includes('moderation_blocked') || msg.includes('moderation refused') || msg.includes('content_policy')) {
-    return { code: 'MODERATION_REFUSED', status: 422, retryable: true, message: 'Content blocked by moderation.' }
+  if (
+    code === 'moderation_blocked' || code.includes('content_policy') ||
+    msg.includes('moderation_blocked') || msg.includes('content blocked')
+  ) {
+    return result('MODERATION_REFUSED', 422, 'Content blocked by moderation.', false, null)
   }
 
-  // Safety refusal (output filter)
-  if (msg.includes('safety') || msg.includes('output filter') || msg.includes('refused')) {
-    return { code: 'SAFETY_REFUSAL', status: 422, retryable: true, message: 'Blocked by safety filter.' }
+  if (
+    code.includes('image_generation_user_error') || code.includes('safety') ||
+    msg.includes('safety filter') || msg.includes('output filter') ||
+    msg.includes('safety refusal') || msg.includes('refused by safety')
+  ) {
+    return result('SAFETY_REFUSAL', 422, 'Image generation blocked by safety controls.', false, null)
   }
 
-  // Auth - token expired
-  if (msg.includes('token is expired') || msg.includes('sign in again') || msg.includes('unauthorized')) {
-    return { code: 'AUTH_CHATGPT_EXPIRED', status: 401, retryable: false, message: 'Auth expired. Run: npx @openai/codex login' }
+  if (details.status === 429 || code.includes('rate_limit') || msg.includes('rate limit')) {
+    return result('RATE_LIMITED', 429, 'Rate limited. Retrying automatically.', true, retryAfterMs)
   }
 
-  // Auth - invalid key
-  if (msg.includes('incorrect api key') || msg.includes('invalid authentication') || msg.includes('invalid_api_key')) {
-    return { code: 'AUTH_API_KEY_INVALID', status: 401, retryable: false, message: 'Invalid API key.' }
+  if (code.includes('invalid_api_key') || msg.includes('incorrect api key') || msg.includes('invalid authentication')) {
+    return result('AUTH_API_KEY_INVALID', 401, 'Invalid API credentials.', false, null)
   }
 
-  // Network failures
-  if (msg.includes('econnrefused') || msg.includes('econnreset') || msg.includes('etimedout') || msg.includes('network error') || msg.includes('fetch failed')) {
-    return { code: 'NETWORK_FAILED', status: 503, retryable: true, message: 'Network error.' }
+  if (
+    details.status === 401 || code.includes('token_expired') ||
+    msg.includes('token is expired') || msg.includes('sign in again') || msg.includes('unauthorized')
+  ) {
+    return result('AUTH_CHATGPT_EXPIRED', 401, 'ChatGPT authentication expired. Run Codex login again.', false, null)
   }
 
-  // OAuth proxy not running
-  if ((msg.includes('oauth') && msg.includes('unavailable')) || msg.includes('not ready')) {
-    return { code: 'OAUTH_UNAVAILABLE', status: 503, retryable: false, message: 'OAuth proxy not ready. Please wait or restart.' }
+  if (code.includes('timeout') || msg.includes('etimedout') || msg.includes('timed out')) {
+    return result('TIMEOUT', 504, 'OpenAI request timed out.', true, retryAfterMs)
   }
 
-  // Bad request / input validation (400)
-  if (msg.includes('400') || msg.includes('invalid') || msg.includes('compression') || msg.includes('parameter')) {
-    return { code: 'BAD_REQUEST', status: 400, retryable: false, message: jsonMsg ?? 'Invalid request parameters.' }
+  if (
+    msg.includes('econnrefused') || msg.includes('econnreset') ||
+    msg.includes('network error') || msg.includes('fetch failed')
+  ) {
+    return result('NETWORK_FAILED', 503, 'Network connection failed.', true, retryAfterMs)
   }
 
-  // Upstream server error (5xx — genuine server failures)
-  if (/\b5\d{2}\b/.test(msg) && !msg.includes('port')) {
-    return { code: 'UPSTREAM_5XX', status: 502, retryable: true, message: 'OpenAI server error.' }
+  if ((msg.includes('oauth') && msg.includes('unavailable')) || msg.includes('proxy not ready')) {
+    return result('OAUTH_UNAVAILABLE', 503, 'OAuth proxy is unavailable.', true, retryAfterMs)
   }
 
-  // Unknown — prefer extracted JSON message over raw text
-  return { code: 'UNKNOWN', status: 500, retryable: false, message: jsonMsg ?? raw.slice(0, 120) }
+  if ((details.status !== null && details.status >= 500) || code.includes('server_error')) {
+    return result('UPSTREAM_5XX', 502, 'OpenAI server error.', true, retryAfterMs)
+  }
+
+  if (
+    details.status === 400 || code.includes('invalid_request') ||
+    msg.includes('invalid parameter') || msg.includes('bad request')
+  ) {
+    return result('BAD_REQUEST', 400, details.raw || 'Invalid request parameters.', false, null)
+  }
+
+  return result('UNKNOWN', 500, details.raw.slice(0, 200) || 'Unknown generation error.', false, null)
 }

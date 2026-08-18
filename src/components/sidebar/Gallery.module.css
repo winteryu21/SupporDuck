@@ -90,3 +90,9 @@
   color: var(--text-tertiary);
   padding: var(--space-2) 0;
 }
+.loadError {
+  margin-bottom: var(--space-2);
+  color: var(--error);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}

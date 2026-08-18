@@ -1,30 +1,11 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
-import { useRequestStore, type GalleryView } from '../../stores/useRequestStore.ts'
+import { useRequestStore } from '../../stores/useRequestStore.ts'
 import { apiLoadHistory, getThumbUrl, type HistoryEntry } from '../../api/client.ts'
 import { GalleryPopup } from './GalleryPopup.tsx'
+import { entryToGalleryView } from './gallery-view.ts'
 import styles from './Gallery.module.css'
-
-/**
- * Convert a HistoryEntry to a GalleryView.
- */
-function entryToView(entry: HistoryEntry): GalleryView {
-  return {
-    filename: entry.filename,
-    workspaceId: entry.workspaceId,
-    prompt: entry.userPrompt || entry.prompt,
-    revisedPrompt: entry.revisedPrompt,
-    createdAt: entry.createdAt,
-    params: {
-      quality: entry.quality,
-      size: entry.size,
-      mode: (entry.mode === 'direct' ? 'direct' : 'auto') as 'auto' | 'direct',
-      model: entry.model,
-      background: entry.background ?? undefined,
-    },
-  }
-}
 
 /**
  * Gallery section showing all generated images in the current workspace.
@@ -44,44 +25,37 @@ export function Gallery() {
 
   const [entries, setEntries] = useState<HistoryEntry[]>([])
   const [loading, setLoading] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [popupOpen, setPopupOpen] = useState(false)
   const gridRef = useRef<HTMLDivElement>(null)
 
   /** Load history entries for the active workspace. */
   const loadEntries = useCallback(async () => {
     setLoading(true)
+    setLoadError(null)
     try {
       const data = await apiLoadHistory(activeId)
       setEntries(data)
       // Store as GalleryView[] for navigation
-      const views = data.map(entryToView)
+      const views = data.map(entryToGalleryView)
       setGalleryEntries(views)
       return data
     } catch (e) {
       console.warn('[gallery] Failed to load history:', e)
+      setLoadError(e instanceof Error ? e.message : 'Failed to load gallery')
       return []
     } finally {
       setLoading(false)
     }
   }, [activeId, setGalleryEntries])
 
-  /**
-   * Auto-select the most recent image when nothing is selected.
-   */
-  const autoSelectLatest = useCallback((data: HistoryEntry[]) => {
-    if (data.length === 0) return
-    const { galleryView: gv } = useRequestStore.getState()
-    if (gv) return
-    setGalleryView(entryToView(data[0]))
-  }, [setGalleryView])
-
   // Reload when the workspace changes or a request completes.
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      void loadEntries().then(autoSelectLatest)
+      void loadEntries()
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [completedCount, loadEntries, autoSelectLatest])
+  }, [completedCount, loadEntries])
 
   /** Determine which filename is currently "selected" for highlighting. */
   const selectedFilename = galleryView?.filename ?? null
@@ -112,12 +86,17 @@ export function Gallery() {
     return <p className={styles.empty}>Loading...</p>
   }
 
+  if (loadError && entries.length === 0) {
+    return <p className={styles.empty} role="alert" aria-live="polite">{loadError}</p>
+  }
+
   if (entries.length === 0) {
     return <p className={styles.empty}>No images yet</p>
   }
 
   return (
     <>
+      {loadError && <p className={styles.loadError} role="alert" aria-live="polite">{loadError}</p>}
       <div className={styles.wrapper}>
         <div className={styles.grid} ref={gridRef}>
           {entries.map((entry) => {
@@ -129,7 +108,7 @@ export function Gallery() {
                 key={entry.filename}
                 data-filename={entry.filename}
                 className={`${styles.thumb} ${isSelected ? styles.thumbSelected : ''}`}
-                onClick={() => setGalleryView(entryToView(entry))}
+                onClick={() => setGalleryView(entryToGalleryView(entry))}
                 title={entry.prompt}
               >
                 <img
@@ -137,6 +116,7 @@ export function Gallery() {
                   alt={entry.prompt}
                   className={styles.thumbImg}
                   loading="lazy"
+                  onError={() => setLoadError(`Failed to load ${entry.filename}`)}
                 />
               </button>
             )
@@ -145,7 +125,8 @@ export function Gallery() {
         <button
           className={styles.expandBtn}
           onClick={() => setPopupOpen(true)}
-          title="전체 갤러리 보기"
+          title="Open full gallery"
+          aria-label="Open full gallery"
         >
           ⤢
         </button>
