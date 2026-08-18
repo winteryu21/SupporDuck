@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createServer, type Server } from 'http'
 import type { AddressInfo } from 'net'
-import type { CapabilitiesResponse, GeneratedImage } from '../shared/contracts.ts'
+import {
+  generateRequestSchema,
+  type CapabilitiesResponse,
+  type GeneratedImage,
+} from '../shared/contracts.ts'
 import { buildCapabilities, handleApiRoute } from './api-plugin.ts'
+import { ProviderError } from './image-gen.ts'
 import { JobRepository } from './job-repository.ts'
 import { JobRunner } from './job-runner.ts'
 
@@ -51,17 +56,31 @@ afterEach(async () => {
   runner = null
 })
 
-async function startApi(): Promise<string> {
+async function startApi(options: {
+  enhancePrompt?: (prompt: string) => Promise<string>
+} = {}): Promise<string> {
   repository = new JobRepository(':memory:')
   runner = new JobRunner(repository, async () => unusedImage)
   server = createServer((request, response) => {
     void handleApiRoute(request, response, repository!, runner!, {
       capabilities: async () => capabilities,
+      enhancePrompt: options.enhancePrompt
+        ? async (input) => options.enhancePrompt!(input.prompt)
+        : async (input) => `Enhanced: ${input.prompt}`,
     }).then((handled) => {
       if (!handled) {
         response.statusCode = 404
         response.end()
       }
+    }).catch((error: unknown) => {
+      const failure = error as { status?: unknown; code?: unknown; message?: unknown }
+      response.writeHead(typeof failure.status === 'number' ? failure.status : 500, {
+        'Content-Type': 'application/json',
+      })
+      response.end(JSON.stringify({
+        error: typeof failure.message === 'string' ? failure.message : 'Request failed',
+        code: typeof failure.code === 'string' ? failure.code : 'INTERNAL_ERROR',
+      }))
     })
   })
   await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
@@ -133,6 +152,99 @@ describe('durable job API', () => {
     expect(deleteResponse.status).toBe(200)
   })
 
+  it('enhances the exact original text without creating a job', async () => {
+    let received = ''
+    const baseUrl = await startApi({
+      enhancePrompt: async (prompt) => {
+        received = prompt
+        return 'Editable enhanced prompt'
+      },
+    })
+    const original = '  Preserve whitespace\nand line breaks.  '
+    const response = await fetch(`${baseUrl}/api/prompts/enhance`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: original,
+        orchestratorModel: 'gpt-5.6-terra',
+        useQualityGuide: true,
+      }),
+    })
+
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({
+      enhancedPrompt: 'Editable enhanced prompt',
+      orchestratorModel: 'gpt-5.6-terra',
+    })
+    expect(received).toBe(original)
+    expect(repository?.listJobs(null)).toHaveLength(0)
+  })
+
+  it('returns explicit enhancer refusals and rejects unavailable models', async () => {
+    const baseUrl = await startApi({
+      enhancePrompt: async () => {
+        throw new ProviderError('Refused', 422, 'safety_refusal', null)
+      },
+    })
+    const refused = await fetch(`${baseUrl}/api/prompts/enhance`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'Original', orchestratorModel: 'gpt-5.6-terra' }),
+    })
+    expect(refused.status).toBe(422)
+    await expect(refused.json()).resolves.toMatchObject({
+      code: 'SAFETY_REFUSAL',
+      retryable: false,
+    })
+
+    const unsupported = await fetch(`${baseUrl}/api/prompts/enhance`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'Original', orchestratorModel: 'gpt-5.6-sol' }),
+    })
+    expect(unsupported.status).toBe(400)
+    await expect(unsupported.json()).resolves.toMatchObject({
+      code: 'UNSUPPORTED_ORCHESTRATOR_MODEL',
+    })
+  })
+
+  it('restores a legacy request instead of retrying it through the new pipeline', async () => {
+    const baseUrl = await startApi()
+    repository!.importLegacyJob({
+      id: 'job_legacy_review',
+      request: generateRequestSchema.parse({
+        prompt: 'Legacy original',
+        approvedPrompt: 'Legacy enhanced',
+        enhancedPrompt: 'Legacy enhanced',
+        promptMode: 'assisted',
+        orchestratorModel: 'gpt-5.6-terra',
+        size: '1024x1232',
+        n: 1,
+      }),
+      status: 'failed',
+      images: [],
+      requestedCount: 1,
+      error: 'Legacy failure',
+      createdAt: Date.now(),
+    })
+
+    const response = await fetch(`${baseUrl}/api/jobs/job_legacy_review/retry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope: 'failed' }),
+    })
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'PROMPT_REVIEW_REQUIRED',
+      restore: {
+        prompt: 'Legacy original',
+        promptMode: 'assisted',
+        size: '1024x1232',
+      },
+    })
+    expect(repository?.listJobs(null)).toHaveLength(1)
+  })
+
   it('returns structured validation details without creating work', async () => {
     const baseUrl = await startApi()
     const response = await fetch(`${baseUrl}/api/generate`, {
@@ -152,5 +264,40 @@ describe('durable job API', () => {
       expect.objectContaining({ path: 'size' }),
     ]))
     expect(repository?.listJobs(null)).toHaveLength(0)
+  })
+
+  it('preserves Faithful prompt bytes and never substitutes an unavailable model', async () => {
+    const baseUrl = await startApi()
+    const original = '  Exact prompt\nwith trailing space. '
+    const created = await fetch(`${baseUrl}/api/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: original,
+        approvedPrompt: original,
+        promptMode: 'faithful',
+        orchestratorModel: 'gpt-5.6-terra',
+      }),
+    })
+    expect(created.status).toBe(202)
+    expect(repository?.listJobs(null)[0]).toMatchObject({
+      prompt: original,
+      request: { prompt: original, approvedPrompt: original },
+    })
+
+    const unsupported = await fetch(`${baseUrl}/api/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: 'Prompt',
+        approvedPrompt: 'Prompt',
+        promptMode: 'faithful',
+        orchestratorModel: 'gpt-5.6-sol',
+      }),
+    })
+    expect(unsupported.status).toBe(400)
+    await expect(unsupported.json()).resolves.toMatchObject({
+      code: 'UNSUPPORTED_ORCHESTRATOR_MODEL',
+    })
   })
 })

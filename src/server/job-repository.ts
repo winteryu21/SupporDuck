@@ -359,6 +359,13 @@ export class JobRepository {
     return row ? parseRequest(row.request_json, row.prepared_prompt) : null
   }
 
+  isLegacyPipelineJob(jobId: string): boolean {
+    const row = this.db.prepare<[{ id: string }], Pick<JobRow, 'request_json'>>(
+      'SELECT request_json FROM jobs WHERE id = @id',
+    ).get({ id: jobId })
+    return Boolean(row && !isCurrentPipeline(row.request_json))
+  }
+
   getPreparedPrompt(jobId: string): string | null {
     const row = this.db.prepare<[{ id: string }], Pick<JobRow, 'prepared_prompt'>>(
       'SELECT prepared_prompt FROM jobs WHERE id = @id',

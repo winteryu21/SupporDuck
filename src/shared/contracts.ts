@@ -247,4 +247,18 @@ export type ErrorResponse = {
   code?: string
   retryable?: boolean
   details?: Array<{ path: string; message: string }>
+  restore?: {
+    prompt: string
+    promptMode: PromptMode
+    orchestratorModel: string
+    quality: NormalizedGenerateRequest['quality']
+    size: string
+    format: ImageFormat
+    moderation: NormalizedGenerateRequest['moderation']
+    background: NormalizedGenerateRequest['background']
+    encodingQuality?: number
+    n: number
+    useQualityGuide: boolean
+    useStyleGuide: boolean
+  }
 }

@@ -1,6 +1,8 @@
 import type {
   CapabilitiesResponse,
   ErrorResponse,
+  EnhancePromptRequest,
+  EnhancePromptResponse,
   GenerateRequest,
   GeneratedImage,
   GenerationJob,
@@ -22,6 +24,19 @@ export type SubmitResponse = {
   jobId: string
 }
 
+/** Generate an editable Assisted prompt without creating a queue job. */
+export function apiEnhancePrompt(
+  request: EnhancePromptRequest,
+  signal?: AbortSignal,
+): Promise<EnhancePromptResponse> {
+  return requestJson('/api/prompts/enhance', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+    signal,
+  })
+}
+
 export type LegacyJobPayload = {
   id: string
   request: GenerateRequest
@@ -38,6 +53,7 @@ export class ApiError extends Error {
   readonly code: string | null
   readonly retryable: boolean
   readonly details: ErrorResponse['details']
+  readonly restore: ErrorResponse['restore']
 
   constructor(
     message: string,
@@ -46,6 +62,7 @@ export class ApiError extends Error {
       code?: string | null
       retryable?: boolean
       details?: ErrorResponse['details']
+      restore?: ErrorResponse['restore']
     } = {},
   ) {
     super(message)
@@ -54,6 +71,7 @@ export class ApiError extends Error {
     this.code = options.code ?? null
     this.retryable = options.retryable ?? false
     this.details = options.details
+    this.restore = options.restore
   }
 }
 
@@ -66,6 +84,7 @@ async function readError(response: Response): Promise<ApiError> {
       code: error?.code,
       retryable: error?.retryable,
       details: error?.details,
+      restore: error?.restore,
     })
   }
   return new ApiError(`Server error (${response.status}). Check the server console.`, {

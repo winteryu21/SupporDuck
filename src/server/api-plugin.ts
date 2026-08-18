@@ -8,11 +8,13 @@ import {
   DEFAULT_ORCHESTRATOR_MODEL,
   IMAGE_FORMATS,
   MAX_IMAGES_PER_JOB,
+  enhancePromptRequestSchema,
   generateRequestSchema,
   type CapabilitiesResponse,
   type ErrorResponse,
   type HealthResponse,
   type JobsResponse,
+  type NormalizedEnhancePromptRequest,
 } from '../shared/contracts.ts'
 import {
   getImagePath,
@@ -22,6 +24,8 @@ import {
   migrateExistingThumbnails,
 } from './file-storage.ts'
 import { GenerationService } from './generation-service.ts'
+import { enhanceImagePrompt } from './image-gen.ts'
+import { classifyError } from './classify.ts'
 import { JobRepository, type LegacyJobImport } from './job-repository.ts'
 import { JobRunner } from './job-runner.ts'
 import {
@@ -292,6 +296,10 @@ function handleImageRoute(req: IncomingMessage, res: ServerResponse): void {
 /** Route the JSON API without introducing a second HTTP process or framework. */
 export type ApiRouteOptions = {
   capabilities?: () => Promise<CapabilitiesResponse>
+  enhancePrompt?: (
+    request: NormalizedEnhancePromptRequest,
+    signal: AbortSignal,
+  ) => Promise<string>
 }
 
 export async function handleApiRoute(
@@ -303,6 +311,47 @@ export async function handleApiRoute(
 ): Promise<boolean> {
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`)
   const method = req.method ?? 'GET'
+
+  if (method === 'POST' && url.pathname === '/api/prompts/enhance') {
+    const parsed = enhancePromptRequestSchema.safeParse(await readBody(req))
+    if (!parsed.success) {
+      json(res, 400, {
+        error: 'Prompt enhancement parameters are invalid',
+        code: 'VALIDATION_ERROR',
+        details: parsed.error.issues.map((issue) => ({
+          path: issue.path.join('.'),
+          message: issue.message,
+        })),
+      } satisfies ErrorResponse)
+      return true
+    }
+
+    const capabilities = await (options.capabilities ?? readCapabilities)()
+    assertSupportedOrchestrator(parsed.data.orchestratorModel, capabilities)
+    const controller = new AbortController()
+    const abort = () => controller.abort('Client disconnected')
+    req.once('aborted', abort)
+    try {
+      const enhancedPrompt = await (options.enhancePrompt ?? enhanceImagePrompt)(
+        parsed.data,
+        controller.signal,
+      )
+      json(res, 200, {
+        enhancedPrompt,
+        orchestratorModel: parsed.data.orchestratorModel,
+      })
+    } catch (error) {
+      const classified = classifyError(error)
+      json(res, classified.status, {
+        error: classified.message,
+        code: classified.code,
+        retryable: classified.retryable,
+      } satisfies ErrorResponse)
+    } finally {
+      req.off('aborted', abort)
+    }
+    return true
+  }
 
   if (method === 'POST' && url.pathname === '/api/generate') {
     const parsed = generateRequestSchema.safeParse(await readBody(req))
@@ -376,6 +425,30 @@ export async function handleApiRoute(
       .safeParse(await readBody(req))
     if (!retryBody.success) {
       throw new HttpError(400, 'INVALID_RETRY_SCOPE', 'Retry scope must be failed or all')
+    }
+    if (repository.isLegacyPipelineJob(jobId)) {
+      const request = repository.getRequest(jobId)
+      if (!request) throw new HttpError(404, 'JOB_NOT_FOUND', 'Job not found')
+      json(res, 409, {
+        error: 'This request used the previous image pipeline and must be reviewed before generating again.',
+        code: 'PROMPT_REVIEW_REQUIRED',
+        retryable: false,
+        restore: {
+          prompt: request.prompt,
+          promptMode: request.promptMode,
+          orchestratorModel: request.orchestratorModel,
+          quality: request.quality,
+          size: request.size,
+          format: request.format,
+          moderation: request.moderation,
+          background: request.background,
+          encodingQuality: request.encodingQuality,
+          n: request.n,
+          useQualityGuide: request.useQualityGuide,
+          useStyleGuide: request.useStyleGuide,
+        },
+      } satisfies ErrorResponse)
+      return true
     }
     const job = runner.retry(jobId, retryBody.data.scope)
     if (!job) throw new HttpError(409, 'NOT_RETRYABLE', 'Job has no items to retry')

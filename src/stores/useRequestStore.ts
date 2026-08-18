@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import {
+  ApiError,
   apiCancelJob,
   apiDeleteJob,
   apiImportLegacyJobs,
@@ -17,6 +18,7 @@ const ACTIVE_POLL_MS = 1_000
 const IDLE_POLL_MS = 5_000
 const LEGACY_STORAGE_KEY = 'supporduck-requests'
 const LEGACY_MIGRATION_MARKER = 'supporduck-jobs-migrated-v1'
+export const COMPOSER_RESTORE_EVENT = 'supporduck:restore-composer'
 
 export type RequestItem = GenerationJob
 export type GenerateParams = Omit<GenerateRequest, 'prompt' | 'workspaceId' | 'requestId'>
@@ -331,6 +333,18 @@ export const useRequestStore = create<RequestState>((set, get) => ({
       })
       schedulePoll(get().workspaceId, pollEpoch, 0)
     } catch (error) {
+      if (error instanceof ApiError && error.code === 'PROMPT_REVIEW_REQUIRED' && error.restore) {
+        const workspaceId = get().workspaceId
+        window.localStorage.setItem(
+          `supporduck-draft:${workspaceId ?? '_scratchpad'}`,
+          error.restore.prompt,
+        )
+        window.dispatchEvent(new CustomEvent(COMPOSER_RESTORE_EVENT, {
+          detail: { workspaceId, restore: error.restore },
+        }))
+        set({ notice: setNotice('Legacy request restored for prompt review', 'info') })
+        return
+      }
       const message = error instanceof Error ? error.message : 'Failed to retry request'
       set({ notice: setNotice(message, 'error') })
     }

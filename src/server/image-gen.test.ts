@@ -3,6 +3,7 @@ import { generateRequestSchema } from '../shared/contracts.ts'
 import {
   ProviderError,
   buildImageGenerationPayload,
+  enhanceImagePrompt,
   generateImage,
   parseImageGenerationResponse,
 } from './image-gen.ts'
@@ -117,5 +118,41 @@ describe('OAuth Responses image generation', () => {
       code: 'moderation_blocked',
       moderationDetails: { moderation_stage: 'input', categories: ['violence'] },
     }))
+  })
+})
+
+describe('Assisted prompt enhancement', () => {
+  it('uses a separate text-only Responses request and preserves the source text', async () => {
+    let capturedPath = ''
+    let capturedBody: Record<string, unknown> = {}
+    const original = '  Source prompt\nwith whitespace.  '
+    const enhanced = await enhanceImagePrompt({
+      prompt: original,
+      orchestratorModel: 'gpt-5.6-terra',
+      useQualityGuide: true,
+      useStyleGuide: false,
+    }, new AbortController().signal, async (path, init) => {
+      capturedPath = path
+      capturedBody = JSON.parse(String(init.body)) as Record<string, unknown>
+      return new Response(JSON.stringify({ output_text: 'Enhanced result' }))
+    })
+
+    expect(enhanced).toBe('Enhanced result')
+    expect(capturedPath).toBe('/v1/responses')
+    expect(capturedBody).not.toHaveProperty('tools')
+    const input = capturedBody.input as Array<{ role: string; content: string }>
+    expect(input[1]).toEqual({ role: 'user', content: original })
+    expect(input[0].content).toContain('Quality guidelines')
+  })
+
+  it('does not turn an enhancer refusal into generation', async () => {
+    await expect(enhanceImagePrompt({
+      prompt: 'Source prompt',
+      orchestratorModel: 'gpt-5.6-terra',
+      useQualityGuide: false,
+      useStyleGuide: false,
+    }, new AbortController().signal, async () => new Response(JSON.stringify({
+      output: [{ type: 'message', content: [{ type: 'refusal', refusal: 'No' }] }],
+    })))).rejects.toMatchObject({ code: 'safety_refusal', status: 422 })
   })
 })
