@@ -55,6 +55,20 @@ type JobRow = {
   source_job_id: string | null
   batch_id: string | null
   batch_index: number | null
+  item_total: number
+  item_succeeded: number
+  item_failed: number
+  item_running: number
+  item_queued: number
+  item_retry_waiting: number
+  item_cancelled: number
+  item_interrupted: number
+  item_attempt: number
+  item_next_retry_at: number | null
+  integrity_completed: number
+  integrity_unchanged: number
+  integrity_revised: number
+  integrity_not_reported: number
   created_at: number
   updated_at: number
 }
@@ -214,29 +228,7 @@ function requestGroupCte(workspaceId: string | null): string {
     ? 'j.workspace_id IS NULL'
     : 'j.workspace_id = @workspaceId'
   return `
-    WITH item_progress AS MATERIALIZED (
-      SELECT
-        ji.job_id,
-        COUNT(*) AS total,
-        SUM(CASE WHEN ji.status = 'completed' THEN 1 ELSE 0 END) AS succeeded,
-        SUM(CASE WHEN ji.status = 'failed' THEN 1 ELSE 0 END) AS failed,
-        SUM(CASE WHEN ji.status = 'running' THEN 1 ELSE 0 END) AS running,
-        SUM(CASE WHEN ji.status = 'queued' THEN 1 ELSE 0 END) AS queued,
-        SUM(CASE WHEN ji.status = 'retry_wait' THEN 1 ELSE 0 END) AS retry_waiting,
-        SUM(CASE WHEN ji.status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled,
-        SUM(CASE WHEN ji.status = 'interrupted' THEN 1 ELSE 0 END) AS interrupted,
-        SUM(CASE WHEN ji.prompt_integrity IS NOT NULL THEN 1 ELSE 0 END) AS integrity_completed,
-        SUM(CASE WHEN ji.prompt_integrity = 'unchanged' THEN 1 ELSE 0 END) AS integrity_unchanged,
-        SUM(CASE WHEN ji.prompt_integrity = 'revised' THEN 1 ELSE 0 END) AS integrity_revised,
-        SUM(CASE WHEN ji.prompt_integrity = 'not_reported' THEN 1 ELSE 0 END) AS integrity_not_reported,
-        MAX(ji.attempt) AS attempt,
-        MIN(ji.next_retry_at) AS next_retry_at
-      FROM job_items ji
-      JOIN jobs j ON j.id = ji.job_id
-      WHERE ${workspaceClause}
-      GROUP BY ji.job_id
-    ),
-    progress_grouped AS (
+    WITH progress_grouped AS (
       SELECT
         CASE WHEN j.batch_id IS NULL THEN 'job:' || j.id ELSE 'batch:' || j.batch_id END AS group_key,
         CASE WHEN j.batch_id IS NULL THEN 'job' ELSE 'batch' END AS kind,
@@ -248,16 +240,16 @@ function requestGroupCte(workspaceId: string | null): string {
         MIN(COALESCE(b.created_at, j.created_at)) AS created_at,
         MAX(j.updated_at) AS updated_at,
         MAX(j.seq) AS sort_seq,
-        SUM(ip.total) AS total,
-        SUM(ip.succeeded) AS succeeded,
-        SUM(ip.failed) AS failed,
-        SUM(ip.running) AS running,
-        SUM(ip.queued) AS queued,
-        SUM(ip.retry_waiting) AS retry_waiting,
-        SUM(ip.cancelled) AS cancelled,
-        SUM(ip.interrupted) AS interrupted,
-        MAX(ip.attempt) AS attempt,
-        MIN(ip.next_retry_at) AS next_retry_at,
+        SUM(j.item_total) AS total,
+        SUM(j.item_succeeded) AS succeeded,
+        SUM(j.item_failed) AS failed,
+        SUM(j.item_running) AS running,
+        SUM(j.item_queued) AS queued,
+        SUM(j.item_retry_waiting) AS retry_waiting,
+        SUM(j.item_cancelled) AS cancelled,
+        SUM(j.item_interrupted) AS interrupted,
+        MAX(j.item_attempt) AS attempt,
+        MIN(j.item_next_retry_at) AS next_retry_at,
         MAX(j.error) AS error,
         MAX(j.error_code) AS error_code,
         CASE
@@ -269,13 +261,12 @@ function requestGroupCte(workspaceId: string | null): string {
           THEN 1 ELSE 0
         END AS cancel_requested,
         MAX(CASE WHEN j.prompt_mode = 'preserve' THEN 1 ELSE 0 END) AS integrity_applicable,
-        SUM(ip.integrity_completed) AS integrity_completed,
-        SUM(ip.integrity_unchanged) AS integrity_unchanged,
-        SUM(ip.integrity_revised) AS integrity_revised,
-        SUM(ip.integrity_not_reported) AS integrity_not_reported
+        SUM(j.integrity_completed) AS integrity_completed,
+        SUM(j.integrity_unchanged) AS integrity_unchanged,
+        SUM(j.integrity_revised) AS integrity_revised,
+        SUM(j.integrity_not_reported) AS integrity_not_reported
       FROM jobs j
       LEFT JOIN job_batches b ON b.id = j.batch_id
-      JOIN item_progress ip ON ip.job_id = j.id
       WHERE ${workspaceClause}
       GROUP BY group_key, kind, group_id
     ),
@@ -540,6 +531,20 @@ export class JobRepository {
         source_job_id TEXT,
         batch_id TEXT,
         batch_index INTEGER,
+        item_total INTEGER NOT NULL DEFAULT 0,
+        item_succeeded INTEGER NOT NULL DEFAULT 0,
+        item_failed INTEGER NOT NULL DEFAULT 0,
+        item_running INTEGER NOT NULL DEFAULT 0,
+        item_queued INTEGER NOT NULL DEFAULT 0,
+        item_retry_waiting INTEGER NOT NULL DEFAULT 0,
+        item_cancelled INTEGER NOT NULL DEFAULT 0,
+        item_interrupted INTEGER NOT NULL DEFAULT 0,
+        item_attempt INTEGER NOT NULL DEFAULT 0,
+        item_next_retry_at INTEGER,
+        integrity_completed INTEGER NOT NULL DEFAULT 0,
+        integrity_unchanged INTEGER NOT NULL DEFAULT 0,
+        integrity_revised INTEGER NOT NULL DEFAULT 0,
+        integrity_not_reported INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
@@ -629,6 +634,25 @@ export class JobRepository {
     if (!columnNames.has('batch_id')) this.db.exec('ALTER TABLE jobs ADD COLUMN batch_id TEXT')
     if (!columnNames.has('batch_index')) this.db.exec('ALTER TABLE jobs ADD COLUMN batch_index INTEGER')
     if (!columnNames.has('prompt_mode')) this.db.exec('ALTER TABLE jobs ADD COLUMN prompt_mode TEXT')
+    const progressColumns = {
+      item_total: 'INTEGER NOT NULL DEFAULT 0',
+      item_succeeded: 'INTEGER NOT NULL DEFAULT 0',
+      item_failed: 'INTEGER NOT NULL DEFAULT 0',
+      item_running: 'INTEGER NOT NULL DEFAULT 0',
+      item_queued: 'INTEGER NOT NULL DEFAULT 0',
+      item_retry_waiting: 'INTEGER NOT NULL DEFAULT 0',
+      item_cancelled: 'INTEGER NOT NULL DEFAULT 0',
+      item_interrupted: 'INTEGER NOT NULL DEFAULT 0',
+      item_attempt: 'INTEGER NOT NULL DEFAULT 0',
+      item_next_retry_at: 'INTEGER',
+      integrity_completed: 'INTEGER NOT NULL DEFAULT 0',
+      integrity_unchanged: 'INTEGER NOT NULL DEFAULT 0',
+      integrity_revised: 'INTEGER NOT NULL DEFAULT 0',
+      integrity_not_reported: 'INTEGER NOT NULL DEFAULT 0',
+    } as const
+    for (const [name, definition] of Object.entries(progressColumns)) {
+      if (!columnNames.has(name)) this.db.exec(`ALTER TABLE jobs ADD COLUMN ${name} ${definition}`)
+    }
     const itemColumns = this.db.prepare('PRAGMA table_info(job_items)').all() as Array<{ name: string }>
     const itemColumnNames = new Set(itemColumns.map((column) => column.name))
     if (!itemColumnNames.has('prompt_integrity')) {
@@ -671,6 +695,60 @@ export class JobRepository {
         AND EXISTS (
           SELECT 1 FROM jobs j WHERE j.id = ji.job_id AND j.prompt_mode = 'preserve'
         );
+
+      WITH item_progress AS MATERIALIZED (
+        SELECT
+          job_id,
+          COUNT(*) AS total,
+          SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS succeeded,
+          SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+          SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) AS running,
+          SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS queued,
+          SUM(CASE WHEN status = 'retry_wait' THEN 1 ELSE 0 END) AS retry_waiting,
+          SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled,
+          SUM(CASE WHEN status = 'interrupted' THEN 1 ELSE 0 END) AS interrupted,
+          MAX(attempt) AS attempt,
+          MIN(next_retry_at) AS next_retry_at,
+          SUM(CASE WHEN prompt_integrity IS NOT NULL THEN 1 ELSE 0 END) AS integrity_completed,
+          SUM(CASE WHEN prompt_integrity = 'unchanged' THEN 1 ELSE 0 END) AS integrity_unchanged,
+          SUM(CASE WHEN prompt_integrity = 'revised' THEN 1 ELSE 0 END) AS integrity_revised,
+          SUM(CASE WHEN prompt_integrity = 'not_reported' THEN 1 ELSE 0 END) AS integrity_not_reported
+        FROM job_items
+        GROUP BY job_id
+      )
+      UPDATE jobs AS j
+      SET
+        item_total = progress.total,
+        item_succeeded = progress.succeeded,
+        item_failed = progress.failed,
+        item_running = progress.running,
+        item_queued = progress.queued,
+        item_retry_waiting = progress.retry_waiting,
+        item_cancelled = progress.cancelled,
+        item_interrupted = progress.interrupted,
+        item_attempt = progress.attempt,
+        item_next_retry_at = progress.next_retry_at,
+        integrity_completed = progress.integrity_completed,
+        integrity_unchanged = progress.integrity_unchanged,
+        integrity_revised = progress.integrity_revised,
+        integrity_not_reported = progress.integrity_not_reported
+      FROM item_progress AS progress
+      WHERE j.id = progress.job_id AND (
+        j.item_total <> progress.total OR
+        j.item_succeeded <> progress.succeeded OR
+        j.item_failed <> progress.failed OR
+        j.item_running <> progress.running OR
+        j.item_queued <> progress.queued OR
+        j.item_retry_waiting <> progress.retry_waiting OR
+        j.item_cancelled <> progress.cancelled OR
+        j.item_interrupted <> progress.interrupted OR
+        j.item_attempt <> progress.attempt OR
+        j.item_next_retry_at IS NOT progress.next_retry_at OR
+        j.integrity_completed <> progress.integrity_completed OR
+        j.integrity_unchanged <> progress.integrity_unchanged OR
+        j.integrity_revised <> progress.integrity_revised OR
+        j.integrity_not_reported <> progress.integrity_not_reported
+      );
     `)
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_jobs_batch
@@ -864,10 +942,10 @@ export class JobRepository {
       this.db.prepare(`
         INSERT INTO jobs (
           id, workspace_id, prompt, request_json, prompt_mode, status, source_job_id,
-          created_at, updated_at
+          item_total, item_queued, created_at, updated_at
         ) VALUES (
           @id, @workspaceId, @prompt, @requestJson, @promptMode, 'queued', @sourceJobId,
-          @now, @now
+          @itemTotal, @itemTotal, @now, @now
         )
       `).run({
         id,
@@ -876,6 +954,7 @@ export class JobRepository {
         requestJson: JSON.stringify(request),
         promptMode: request.promptMode,
         sourceJobId: options.sourceJobId ?? null,
+        itemTotal: request.n,
         now,
       })
 
@@ -920,10 +999,10 @@ export class JobRepository {
       const insertJob = this.db.prepare(`
         INSERT INTO jobs (
           id, workspace_id, prompt, request_json, prompt_mode, status, source_job_id,
-          batch_id, batch_index, created_at, updated_at
+          batch_id, batch_index, item_total, item_queued, created_at, updated_at
         ) VALUES (
           @id, @workspaceId, @prompt, @requestJson, @promptMode, 'queued', NULL,
-          @batchId, @batchIndex, @now, @now
+          @batchId, @batchIndex, @itemTotal, @itemTotal, @now, @now
         )
       `)
       const insertItem = this.db.prepare(`
@@ -942,6 +1021,7 @@ export class JobRepository {
           promptMode: request.promptMode,
           batchId,
           batchIndex: index,
+          itemTotal: request.n,
           now,
         })
         for (let itemIndex = 0; itemIndex < request.n; itemIndex++) {
@@ -1271,9 +1351,7 @@ export class JobRepository {
       `).run({ id: row.id, now })
       if (update.changes !== 1) return null
 
-      this.db.prepare(`
-        UPDATE jobs SET status = 'running', outcome = NULL, updated_at = @now WHERE id = @jobId
-      `).run({ jobId: row.job_id, now })
+      this.recalculateJob(row.job_id, now)
 
       return {
         jobId: row.job_id,
@@ -1509,11 +1587,33 @@ export class JobRepository {
       ? (succeeded === rows.length ? 'full' : 'partial')
       : null
     const failedRow = rows.find((row) => row.status !== 'completed' && row.error)
+    const nextRetryAt = rows.flatMap((row) => (
+      row.next_retry_at === null ? [] : [row.next_retry_at]
+    )).sort((left, right) => left - right)[0] ?? null
+    const integrityCompleted = rows.filter((row) => row.prompt_integrity !== null).length
+    const integrityUnchanged = rows.filter((row) => row.prompt_integrity === 'unchanged').length
+    const integrityRevised = rows.filter((row) => row.prompt_integrity === 'revised').length
+    const integrityNotReported = rows.filter((row) => row.prompt_integrity === 'not_reported').length
 
     this.db.prepare(`
       UPDATE jobs
       SET status = @status, outcome = @outcome, error = @error,
-          error_code = @errorCode, updated_at = @now
+          error_code = @errorCode,
+          item_total = @itemTotal,
+          item_succeeded = @itemSucceeded,
+          item_failed = @itemFailed,
+          item_running = @itemRunning,
+          item_queued = @itemQueued,
+          item_retry_waiting = @itemRetryWaiting,
+          item_cancelled = @itemCancelled,
+          item_interrupted = @itemInterrupted,
+          item_attempt = @itemAttempt,
+          item_next_retry_at = @itemNextRetryAt,
+          integrity_completed = @integrityCompleted,
+          integrity_unchanged = @integrityUnchanged,
+          integrity_revised = @integrityRevised,
+          integrity_not_reported = @integrityNotReported,
+          updated_at = @now
       WHERE id = @jobId
     `).run({
       jobId,
@@ -1521,6 +1621,20 @@ export class JobRepository {
       outcome,
       error: failedRow?.error ?? null,
       errorCode: failedRow?.error_code ?? null,
+      itemTotal: rows.length,
+      itemSucceeded: succeeded,
+      itemFailed: count('failed'),
+      itemRunning: count('running'),
+      itemQueued: count('queued'),
+      itemRetryWaiting: count('retry_wait'),
+      itemCancelled: count('cancelled'),
+      itemInterrupted: count('interrupted'),
+      itemAttempt: Math.max(0, ...rows.map((row) => row.attempt)),
+      itemNextRetryAt: nextRetryAt,
+      integrityCompleted,
+      integrityUnchanged,
+      integrityRevised,
+      integrityNotReported,
       now,
     })
   }

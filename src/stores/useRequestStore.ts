@@ -324,18 +324,30 @@ async function loadSelectedJobs(
   return []
 }
 
+function selectionNeedsRefresh(state: Pick<
+  RequestState,
+  'selectedId' | 'selectedBatchId' | 'selectionLoading' | 'requests'
+>): boolean {
+  if (!state.selectedId && !state.selectedBatchId) return false
+  return state.selectionLoading || state.requests.length === 0 || state.requests.some((job) => (
+    job.status === 'queued' || job.status === 'running' || job.status === 'retry_wait'
+  ))
+}
+
 async function pollJobs(workspaceId: string | null, epoch: number): Promise<void> {
   if (epoch !== pollEpoch) return
   try {
     const selection = useRequestStore.getState()
     const [response, selectedJobs] = await Promise.all([
       apiLoadRequestGroups(workspaceId),
-      loadSelectedJobs(selection.selectedId, selection.selectedBatchId).catch(() => null),
+      selectionNeedsRefresh(selection)
+        ? loadSelectedJobs(selection.selectedId, selection.selectedBatchId).catch(() => null)
+        : Promise.resolve(null),
     ])
     if (epoch !== pollEpoch) return
     useRequestStore.setState((state) => ({
       requests: state.selectedId === selection.selectedId &&
-        state.selectedBatchId === selection.selectedBatchId && selectedJobs
+        state.selectedBatchId === selection.selectedBatchId && selectedJobs !== null
         ? selectedJobs
         : state.requests,
       requestGroups: mergeRequestOverview(state.requestGroups, response.groups),
@@ -442,7 +454,9 @@ export const useRequestStore = create<RequestState>((set, get) => ({
     const workspaceId = snapshot.workspaceId
     const [response, selectedJobs] = await Promise.all([
       apiLoadRequestGroups(workspaceId),
-      loadSelectedJobs(snapshot.selectedId, snapshot.selectedBatchId).catch(() => null),
+      selectionNeedsRefresh(snapshot)
+        ? loadSelectedJobs(snapshot.selectedId, snapshot.selectedBatchId).catch(() => null)
+        : Promise.resolve(null),
     ])
     if (get().workspaceId !== workspaceId) return
     set((state) => ({
