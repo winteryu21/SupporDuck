@@ -274,16 +274,7 @@ export function ImageCanvas() {
   if (selectedBatchJobs.length > 0) return <BatchViewer jobs={selectedBatchJobs} />
   if (selectedJob) return <JobViewer job={selectedJob} />
   if ((selectedId || selectedBatchId) && selectionLoading) {
-    return (
-      <div className={styles.canvas}>
-        <div className={styles.placeholderViewport}>
-          <div className={styles.placeholder} role="status" aria-live="polite">
-            <LoaderCircle className={styles.inlineSpinner} size={20} aria-hidden="true" />
-            <p className={styles.placeholderTitle}>Loading request</p>
-          </div>
-        </div>
-      </div>
-    )
+    return <RequestLoadingPlaceholder />
   }
 
   return (
@@ -300,6 +291,28 @@ export function ImageCanvas() {
             Select a request or gallery image, or start a new generation.
           </p>
         </div>
+      </div>
+    </div>
+  )
+}
+
+function RequestLoadingPlaceholder() {
+  const [visible, setVisible] = useState(false)
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setVisible(true), 120)
+    return () => window.clearTimeout(timer)
+  }, [])
+
+  return (
+    <div className={styles.canvas}>
+      <div className={styles.placeholderViewport}>
+        {visible && (
+          <div className={styles.placeholder} role="status" aria-live="polite">
+            <LoaderCircle className={styles.inlineSpinner} size={20} aria-hidden="true" />
+            <p className={styles.placeholderTitle}>Loading request</p>
+          </div>
+        )}
       </div>
     </div>
   )
