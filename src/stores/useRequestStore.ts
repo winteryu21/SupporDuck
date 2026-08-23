@@ -57,6 +57,14 @@ export function restoreComposer(
 
 export type RequestItem = GenerationJob
 export type GenerateParams = Omit<GenerateRequest, 'prompt' | 'workspaceId' | 'requestId'>
+export type QueueSourceView = 'job' | 'batch-overview' | 'batch-run'
+
+export type QueueViewRestore = {
+  sourceView: QueueSourceView
+  sourceJobId: string
+  sourceBatchId: string | null
+  scrollTop: number
+}
 
 /** Gallery view displays stored images without changing request ownership. */
 export type GalleryView = {
@@ -74,6 +82,8 @@ export type GalleryView = {
   referenceCount: number
   sourceJobId?: string
   sourceBatchId?: string
+  sourceView?: QueueSourceView
+  sourceScrollTop?: number
 }
 
 export type UiNotice = {
@@ -96,6 +106,7 @@ type RequestState = {
   selectedBatchId: string | null
   galleryView: GalleryView | null
   galleryEntries: GalleryView[]
+  queueViewRestore: QueueViewRestore | null
   syncing: boolean
   syncError: string | null
   notice: UiNotice | null
@@ -124,6 +135,8 @@ type RequestState = {
   setGalleryView: (view: GalleryView | null) => void
   setGalleryEntries: (entries: GalleryView[]) => void
   navigateGallery: (delta: number) => void
+  returnFromGallery: () => void
+  clearQueueViewRestore: () => void
   applyImageDeletion: (
     workspaceId: string | null,
     filename: string,
@@ -192,6 +205,16 @@ function applyDeletionToDetailCache(
     detailCache.set(key, jobs.map((job) => (
       applyDeletionToJob(job, workspaceId, filename, deletedAt)
     )))
+  }
+}
+
+function queueRestoreForGallery(view: GalleryView | null): QueueViewRestore | null {
+  if (!view?.sourceView || !view.sourceJobId) return null
+  return {
+    sourceView: view.sourceView,
+    sourceJobId: view.sourceJobId,
+    sourceBatchId: view.sourceBatchId ?? null,
+    scrollTop: Math.max(0, view.sourceScrollTop ?? 0),
   }
 }
 
@@ -463,6 +486,7 @@ export const useRequestStore = create<RequestState>((set, get) => ({
   selectedBatchId: null,
   galleryView: null,
   galleryEntries: [],
+  queueViewRestore: null,
   syncing: true,
   syncError: null,
   notice: null,
@@ -483,6 +507,7 @@ export const useRequestStore = create<RequestState>((set, get) => ({
       selectedBatchId: null,
       galleryView: null,
       galleryEntries: [],
+      queueViewRestore: null,
       syncing: true,
       syncError: null,
     })
@@ -553,6 +578,7 @@ export const useRequestStore = create<RequestState>((set, get) => ({
           selectedBatchId: null,
           selectionLoading: true,
           galleryView: null,
+          queueViewRestore: null,
           notice: setNotice('Request added to the server queue', 'success'),
         })
         schedulePoll(workspaceId, pollEpoch, 0)
@@ -579,6 +605,7 @@ export const useRequestStore = create<RequestState>((set, get) => ({
           selectedBatchId: result.batchId,
           selectionLoading: true,
           galleryView: null,
+          queueViewRestore: null,
           notice: setNotice(`${runs} runs added to the server queue`, 'success'),
         })
         schedulePoll(workspaceId, pollEpoch, 0)
@@ -629,6 +656,7 @@ export const useRequestStore = create<RequestState>((set, get) => ({
         selectedBatchId: null,
         selectionLoading: true,
         galleryView: null,
+        queueViewRestore: null,
         notice: setNotice(scope === 'failed' ? 'Failed images queued again' : 'Full request queued again', 'success'),
       })
       schedulePoll(get().workspaceId, pollEpoch, 0)
@@ -656,6 +684,7 @@ export const useRequestStore = create<RequestState>((set, get) => ({
       selectedBatchId: null,
       selectionLoading: id !== null && cached.length === 0,
       galleryView: null,
+      queueViewRestore: null,
     })
     if (!id) return
     void apiLoadJob(id).then(({ job }) => {
@@ -680,6 +709,7 @@ export const useRequestStore = create<RequestState>((set, get) => ({
       selectedBatchId: id,
       selectionLoading: id !== null && cached.length === 0,
       galleryView: null,
+      queueViewRestore: null,
     })
     if (!id) return
     void apiLoadBatch(id).then(({ jobs }) => {
@@ -729,6 +759,7 @@ export const useRequestStore = create<RequestState>((set, get) => ({
     selectedId: null,
     selectedBatchId: null,
     selectionLoading: false,
+    queueViewRestore: null,
   }),
   setGalleryEntries: (entries) => set({ galleryEntries: entries }),
 
@@ -744,6 +775,21 @@ export const useRequestStore = create<RequestState>((set, get) => ({
       set({ galleryView: galleryEntries[nextIndex], selectedId: null, selectedBatchId: null })
     }
   },
+
+  returnFromGallery: () => {
+    const restore = queueRestoreForGallery(get().galleryView)
+    if (!restore) return
+    set({
+      galleryView: null,
+      galleryEntries: [],
+      selectedId: restore.sourceBatchId ? null : restore.sourceJobId,
+      selectedBatchId: restore.sourceBatchId,
+      selectionLoading: false,
+      queueViewRestore: restore,
+    })
+  },
+
+  clearQueueViewRestore: () => set({ queueViewRestore: null }),
 
   applyImageDeletion: (workspaceId, filename, deletedAt) => {
     applyDeletionToDetailCache(workspaceId, filename, deletedAt)
@@ -769,6 +815,7 @@ export const useRequestStore = create<RequestState>((set, get) => ({
         : null
       const sourceBatchId = state.galleryView.sourceBatchId ?? null
       const sourceJobId = sourceBatchId ? null : state.galleryView.sourceJobId ?? null
+      const queueViewRestore = nextView ? null : queueRestoreForGallery(state.galleryView)
       return {
         requests: state.requests.map((job) => (
           applyDeletionToJob(job, workspaceId, filename, deletedAt)
@@ -778,6 +825,7 @@ export const useRequestStore = create<RequestState>((set, get) => ({
         selectedId: nextView ? null : sourceJobId,
         selectedBatchId: nextView ? null : sourceBatchId,
         selectionLoading: false,
+        queueViewRestore,
       }
     })
   },

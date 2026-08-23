@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
+  ArrowLeft,
   BookmarkPlus,
   ChevronRight,
   Copy,
@@ -24,6 +25,7 @@ import {
   useRequestStore,
   type GalleryView,
   type GenerateParams,
+  type QueueSourceView,
   type RequestItem,
 } from '../../stores/useRequestStore.ts'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
@@ -275,6 +277,34 @@ function batchGalleryViews(jobs: RequestItem[]): GalleryView[] {
   )).map(({ view }) => view)
 }
 
+function withQueueOrigin(
+  view: GalleryView,
+  sourceView: QueueSourceView,
+  sourceScrollTop: number,
+): GalleryView {
+  return { ...view, sourceView, sourceScrollTop }
+}
+
+function useQueueScrollRestore(
+  viewportRef: React.RefObject<HTMLDivElement | null>,
+  sourceView: QueueSourceView,
+  sourceJobId: string | null,
+  sourceBatchId: string | null,
+): void {
+  const restore = useRequestStore((state) => state.queueViewRestore)
+  const clearRestore = useRequestStore((state) => state.clearQueueViewRestore)
+
+  useLayoutEffect(() => {
+    if (!restore || restore.sourceView !== sourceView || !viewportRef.current) return
+    const matches = sourceView === 'batch-overview'
+      ? restore.sourceBatchId === sourceBatchId
+      : restore.sourceJobId === sourceJobId
+    if (!matches) return
+    viewportRef.current.scrollTop = restore.scrollTop
+    clearRestore()
+  }, [clearRestore, restore, sourceBatchId, sourceJobId, sourceView, viewportRef])
+}
+
 /** Right-side canvas showing either a selected job or a stored gallery image. */
 export function ImageCanvas() {
   const galleryView = useRequestStore((state) => state.galleryView)
@@ -342,10 +372,16 @@ function BatchViewer({ jobs }: { jobs: RequestItem[] }) {
   const sorted = useMemo(() => [...jobs].sort((left, right) => (
     (left.batch?.index ?? 0) - (right.batch?.index ?? 0)
   )), [jobs])
+  const queueViewRestore = useRequestStore((state) => state.queueViewRestore)
+  const batchId = sorted[0].batch?.id ?? null
+  const returningToRun = queueViewRestore?.sourceView === 'batch-run' &&
+    queueViewRestore.sourceBatchId === batchId
   const [selectedJobId, setSelectedJobId] = useState(() => (
-    sorted.find((job) => job.status === 'running')?.id ?? sorted[0].id
+    returningToRun
+      ? queueViewRestore.sourceJobId
+      : sorted.find((job) => job.status === 'running')?.id ?? sorted[0].id
   ))
-  const [view, setView] = useState<'all' | 'run'>('all')
+  const [view, setView] = useState<'all' | 'run'>(() => returningToRun ? 'run' : 'all')
   const selected = sorted.find((job) => job.id === selectedJobId) ?? sorted[0]
 
   if (view === 'all') {
@@ -382,10 +418,12 @@ function BatchOverview({
   const cancelRequest = useRequestStore((state) => state.cancelRequest)
   const cancelBatch = useRequestStore((state) => state.cancelBatch)
   const retryRequest = useRequestStore((state) => state.retryRequest)
+  const jobViewportRef = useRef<HTMLDivElement>(null)
   const [showInfo, setShowInfo] = useState(false)
   const [comparisonKey, setComparisonKey] = useState<string | null>(null)
   const first = jobs[0]
   const batch = first.batch
+  useQueueScrollRestore(jobViewportRef, 'batch-overview', first.id, batch?.id ?? null)
   const progress = aggregateJobProgress(jobs)
   const display = batchDisplayState(jobs, progress)
   const integrity = summarizePromptIntegrity(jobs)
@@ -405,8 +443,11 @@ function BatchOverview({
   const openImage = (job: RequestItem, item: RequestItem['items'][number]) => {
     const view = galleryViewForItem(job, item)
     if (view) {
-      setGalleryEntries(galleryEntries)
-      setGalleryView(view)
+      const scrollTop = jobViewportRef.current?.scrollTop ?? 0
+      setGalleryEntries(galleryEntries.map((entry) => (
+        withQueueOrigin(entry, 'batch-overview', scrollTop)
+      )))
+      setGalleryView(withQueueOrigin(view, 'batch-overview', scrollTop))
     }
   }
 
@@ -454,7 +495,7 @@ function BatchOverview({
         </div>
       </div>
 
-      <div className={styles.jobViewport}>
+      <div className={styles.jobViewport} ref={jobViewportRef} data-queue-scroll="batch-overview">
         <div className={`${styles.jobOverview} ${styles.batchOverviewHeader}`}>
           <button
             className={styles.promptPreview}
@@ -734,6 +775,7 @@ function JobViewer({
   const cancelRequest = useRequestStore((state) => state.cancelRequest)
   const cancelBatch = useRequestStore((state) => state.cancelBatch)
   const retryRequest = useRequestStore((state) => state.retryRequest)
+  const jobViewportRef = useRef<HTMLDivElement>(null)
   const [showInfo, setShowInfo] = useState(false)
   const [comparisonKey, setComparisonKey] = useState<string | null>(null)
   const groupedJobs = useMemo(() => batchJobs ?? [job], [batchJobs, job])
@@ -749,12 +791,14 @@ function JobViewer({
   const aspectRatio = requestedAspectRatio(job.request.size)
   const integrity = summarizePromptIntegrity(groupedJobs)
   const batch = job.batch
+  const sourceView: QueueSourceView = batch ? 'batch-run' : 'job'
+  useQueueScrollRestore(jobViewportRef, sourceView, job.id, batch?.id ?? null)
   const currentRun = batch?.index === undefined ? null : batch.index + 1
   const jobActive = isJobActive(job)
   const hasUnfinished = job.progress.failed + job.progress.cancelled + job.progress.interrupted > 0
   const safetyBlocked = job.errorCode === 'SAFETY_REFUSAL' || job.errorCode === 'MODERATION_BLOCKED'
   const comparisons = useMemo(() => promptComparisonsForJobs(groupedJobs), [groupedJobs])
-  const galleryEntries = useMemo(() => batchGalleryViews(groupedJobs), [groupedJobs])
+  const galleryEntries = useMemo(() => batchGalleryViews([job]), [job])
   const comparisonIndex = comparisonKey === null
     ? -1
     : comparisons.findIndex((entry) => entry.key === comparisonKey)
@@ -768,8 +812,11 @@ function JobViewer({
   const openImage = (item: RequestItem['items'][number]) => {
     const view = galleryViewForItem(job, item)
     if (view) {
-      setGalleryEntries(galleryEntries)
-      setGalleryView(view)
+      const scrollTop = jobViewportRef.current?.scrollTop ?? 0
+      setGalleryEntries(galleryEntries.map((entry) => (
+        withQueueOrigin(entry, sourceView, scrollTop)
+      )))
+      setGalleryView(withQueueOrigin(view, sourceView, scrollTop))
     }
   }
 
@@ -835,7 +882,7 @@ function JobViewer({
           )}
         </div>
       </div>
-      <div className={styles.jobViewport}>
+      <div className={styles.jobViewport} ref={jobViewportRef} data-queue-scroll={sourceView}>
         <div className={styles.jobOverview}>
           {batchJobs && batch && onSelectRun && (
             <div className={styles.runBar}>
@@ -1021,6 +1068,7 @@ function JobViewer({
 
 function GalleryImageViewer({ view }: { view: GalleryView }) {
   const navigateGallery = useRequestStore((state) => state.navigateGallery)
+  const returnFromGallery = useRequestStore((state) => state.returnFromGallery)
   const galleryEntries = useRequestStore((state) => state.galleryEntries)
   const applyImageDeletion = useRequestStore((state) => state.applyImageDeletion)
   const showGlobalNotice = useRequestStore((state) => state.showNotice)
@@ -1050,6 +1098,9 @@ function GalleryImageViewer({ view }: { view: GalleryView }) {
     imageLibraryKey(favorite.workspaceId, favorite.filename) === favoriteKey
   ))
   const favoritePending = Boolean(pendingFavorites[favoriteKey])
+  const backLabel = view.sourceView === 'batch-overview'
+    ? 'Back to batch'
+    : view.sourceView === 'batch-run' ? 'Back to run' : 'Back to request'
 
   useEffect(() => {
     void initializeLibrary()
@@ -1221,6 +1272,11 @@ function GalleryImageViewer({ view }: { view: GalleryView }) {
     <div className={styles.canvas}>
       <div className={styles.toolbar}>
         <div className={styles.toolbarContext}>
+          {view.sourceView && view.sourceJobId && (
+            <ToolbarButton label={backLabel} onClick={returnFromGallery}>
+              <ArrowLeft size={17} aria-hidden="true" />
+            </ToolbarButton>
+          )}
           <span className={styles.imageCounter}>Library</span>
           {notice && (
             <span

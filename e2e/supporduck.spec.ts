@@ -655,6 +655,67 @@ test('deletes a stored image while retaining its completed Queue slot', async ({
   expect(deletedFilename).toBe(image.filename)
 })
 
+test('returns from an image to the previous Queue scroll position', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop-1280x720', 'One viewport covers Queue restoration')
+  const images = Array.from({ length: 32 }, (_, index) => ({
+    ...image,
+    filename: `queue-result-${index + 1}.png`,
+    revisedPrompt: null,
+    warningCodes: [],
+  }))
+  const completedJob = {
+    ...runningJob,
+    status: 'completed',
+    outcome: 'full',
+    request: { ...runningJob.request, n: images.length },
+    progress: {
+      total: images.length,
+      succeeded: images.length,
+      failed: 0,
+      running: 0,
+      queued: 0,
+      retryWaiting: 0,
+      cancelled: 0,
+      interrupted: 0,
+    },
+    items: images.map((entry, index) => ({
+      id: `job_e2e_completed_item_${index}`,
+      index,
+      status: 'completed',
+      attempt: 1,
+      maxRetries: 4,
+      nextRetryAt: null,
+      error: null,
+      errorCode: null,
+      retryable: false,
+      image: entry,
+      imageDeletedAt: null as number | null,
+      startedAt: Date.now() - 5_000,
+      completedAt: Date.now() - (images.length - index) * 10,
+    })),
+    images,
+  }
+  await mockRuntime(page, { jobs: () => [completedJob] })
+  await page.goto('/')
+
+  await page.getByRole('tab', { name: 'Completed, 1 request' }).click()
+  await page.getByText('A precise studio photograph with neutr...', { exact: true }).click()
+  const queueViewport = page.locator('[data-queue-scroll="job"]')
+  await queueViewport.evaluate((element) => { element.scrollTop = element.scrollHeight })
+  const previousScrollTop = await queueViewport.evaluate((element) => element.scrollTop)
+  expect(previousScrollTop).toBeGreaterThan(200)
+
+  await page.getByRole('button', { name: 'Image 32, completed' }).click()
+  await expect(page.getByRole('button', { name: 'Back to request' })).toBeVisible()
+  await page.getByRole('button', { name: 'Back to request' }).click()
+
+  await expect(page.getByText('Request #1', { exact: true })).toBeVisible()
+  await expect.poll(async () => (
+    page.locator('[data-queue-scroll="job"]').evaluate((element) => element.scrollTop)
+  )).toBe(previousScrollTop)
+  await expect(page.getByRole('button', { name: 'Image 32, completed' })).toBeInViewport()
+})
+
 test('marks request activity in tabs that are not being viewed', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop-1280x720', 'One viewport covers tab activity')
 
