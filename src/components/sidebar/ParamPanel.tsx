@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { Minus, Plus } from 'lucide-react'
 import {
   MAX_IMAGE_CONCURRENCY,
+  MAX_ORCHESTRATOR_INSTRUCTIONS_LENGTH,
   MIN_IMAGE_CONCURRENCY,
   type PromptMode,
 } from '../../shared/contracts.ts'
@@ -181,6 +182,33 @@ export function ParamPanel() {
           ))}
         </div>
       </div>
+
+      {params.promptMode === 'preserve' && (
+        <div className={`${styles.field} ${styles.fieldFull}`}>
+          <label className={styles.switchRow}>
+            <span className={styles.label}>Additional instructions</span>
+            <input
+              className={styles.switchInput}
+              type="checkbox"
+              role="switch"
+              checked={params.useAdditionalOrchestratorInstructions}
+              onChange={(event) => setParam('useAdditionalOrchestratorInstructions', event.target.checked)}
+            />
+            <span className={styles.switchTrack} aria-hidden="true" />
+          </label>
+          {params.useAdditionalOrchestratorInstructions && (
+            <textarea
+              className={styles.instructionsInput}
+              aria-label="Additional orchestrator instructions"
+              placeholder="Instructions appended to the Preserve policy..."
+              rows={4}
+              maxLength={MAX_ORCHESTRATOR_INSTRUCTIONS_LENGTH}
+              value={params.additionalOrchestratorInstructions}
+              onChange={(event) => setParam('additionalOrchestratorInstructions', event.target.value)}
+            />
+          )}
+        </div>
+      )}
 
       {/* Global queue concurrency */}
       <div className={styles.field}>

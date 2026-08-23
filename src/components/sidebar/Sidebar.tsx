@@ -1,16 +1,21 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { LoaderCircle, Moon, Sun } from 'lucide-react'
-import type { ErrorResponse } from '../../shared/contracts.ts'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { BookmarkPlus, ListPlus, LoaderCircle, Moon, Sun } from 'lucide-react'
+import type { BatchDispatchPolicy, RequestGroupSummary } from '../../shared/contracts.ts'
+import { toRecipeSettings } from '../../shared/recipes.ts'
+import { SaveRecipeDialog } from '../common/SaveRecipeDialog.tsx'
 import { CollapsibleSection } from './CollapsibleSection.tsx'
 import { WorkspaceSelector } from './WorkspaceSelector.tsx'
 import { RequestList } from './RequestList.tsx'
-import { matchesRequestFilter, type RequestFilter } from './request-filter.ts'
+import type { RequestFilter } from './request-filter.ts'
 import { ParamPanel } from './ParamPanel.tsx'
+import { BatchPopover } from './BatchPopover.tsx'
 import { Gallery } from './Gallery.tsx'
 import { ReferenceImages } from './ReferenceImages.tsx'
 import {
   COMPOSER_RESTORE_EVENT,
   useRequestStore,
+  type ComposerRestoreEventDetail,
+  type GenerateParams,
 } from '../../stores/useRequestStore.ts'
 import { useParamStore, PARAM_OPTIONS, validateCustomSize } from '../../stores/useParamStore.ts'
 import { useRuntimeStore } from '../../stores/useRuntimeStore.ts'
@@ -18,19 +23,139 @@ import { useThemeStore } from '../../stores/useThemeStore.ts'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
 import styles from './Sidebar.module.css'
 
-type ComposerRestore = NonNullable<ErrorResponse['restore']>
+const REQUEST_FILTERS = ['active', 'completed', 'failed'] as const
+const REQUEST_FILTER_LABELS: Record<RequestFilter, string> = {
+  active: 'Active',
+  completed: 'Completed',
+  failed: 'Failed',
+}
+type RequestTabActivity = Record<RequestFilter, boolean>
+type RequestIdsByFilter = Record<RequestFilter, Set<string>>
+
+const EMPTY_TAB_ACTIVITY: RequestTabActivity = {
+  active: false,
+  completed: false,
+  failed: false,
+}
+
+const TAB_ACTIVITY_CLASS: Record<RequestFilter, string> = {
+  active: styles.requestTabUnreadActive,
+  completed: styles.requestTabUnreadCompleted,
+  failed: styles.requestTabUnreadFailed,
+}
+
+function requestIdsByFilter(groups: RequestGroupSummary[]): RequestIdsByFilter {
+  return {
+    active: new Set(groups.filter((group) => group.filter === 'active').map((group) => group.key)),
+    completed: new Set(groups.filter((group) => group.filter === 'completed').map((group) => group.key)),
+    failed: new Set(groups.filter((group) => group.filter === 'failed').map((group) => group.key)),
+  }
+}
+
+function hasAddedRequest(current: Set<string>, previous: Set<string>): boolean {
+  return [...current].some((id) => !previous.has(id))
+}
+
+function useRequestTabActivity(
+  groups: RequestGroupSummary[],
+  activeFilter: RequestFilter,
+  syncing: boolean,
+  workspaceId: string | null,
+): RequestTabActivity {
+  const [activity, setActivity] = useState<RequestTabActivity>(EMPTY_TAB_ACTIVITY)
+  const previousIds = useRef<RequestIdsByFilter | null>(null)
+  const observedWorkspace = useRef<string | null | undefined>(undefined)
+
+  useEffect(() => {
+    if (observedWorkspace.current !== workspaceId || syncing) {
+      observedWorkspace.current = workspaceId
+      previousIds.current = null
+      setActivity(EMPTY_TAB_ACTIVITY)
+      return
+    }
+
+    const currentIds = requestIdsByFilter(groups)
+    if (!previousIds.current) {
+      previousIds.current = currentIds
+      return
+    }
+
+    const additions = Object.fromEntries(REQUEST_FILTERS.map((filter) => [
+      filter,
+      hasAddedRequest(currentIds[filter], previousIds.current![filter]),
+    ])) as RequestTabActivity
+
+    setActivity((current) => {
+      const next = { ...current }
+      let changed = false
+      for (const filter of REQUEST_FILTERS) {
+        const value = filter === activeFilter ? false : current[filter] || additions[filter]
+        if (next[filter] !== value) changed = true
+        next[filter] = value
+      }
+      return changed ? next : current
+    })
+    previousIds.current = currentIds
+  }, [activeFilter, groups, syncing, workspaceId])
+
+  return activity
+}
+
+function usePromptRevisionNotice(
+  groups: RequestGroupSummary[],
+  syncing: boolean,
+  workspaceId: string | null,
+  loadedWorkspaceId: string | null,
+): void {
+  const showNotice = useRequestStore((state) => state.showNotice)
+  const initializedWorkspace = useRef<string | null>(null)
+  const notifiedGroups = useRef(new Set<string>())
+
+  useEffect(() => {
+    if (syncing || loadedWorkspaceId !== workspaceId) return
+    const scope = workspaceId ?? '_scratchpad'
+    const revisedGroups = groups.filter((group) => group.integrity.revised > 0)
+
+    if (initializedWorkspace.current !== scope) {
+      initializedWorkspace.current = scope
+      notifiedGroups.current = new Set(revisedGroups.map((group) => group.key))
+      return
+    }
+
+    const newlyRevised = revisedGroups.filter((group) => !notifiedGroups.current.has(group.key))
+    if (newlyRevised.length === 0) return
+    for (const group of newlyRevised) notifiedGroups.current.add(group.key)
+
+    if (newlyRevised.length === 1) {
+      const group = newlyRevised[0]
+      const label = group.kind === 'batch' ? `Batch #${group.seq}` : `Request #${group.seq}`
+      showNotice(`OpenAI revised a Preserve prompt in ${label}`, 'info')
+    } else {
+      showNotice(`OpenAI revised Preserve prompts in ${newlyRevised.length} requests`, 'info')
+    }
+  }, [groups, loadedWorkspaceId, showNotice, syncing, workspaceId])
+}
 
 /** Left sidebar containing workspace, generation controls, requests, and gallery. */
 export function Sidebar() {
   const activeId = useWorkspaceStore((state) => state.activeId)
-  const requests = useRequestStore((state) => state.requests)
+  const requestGroups = useRequestStore((state) => state.requestGroups)
+  const counts = useRequestStore((state) => state.requestCounts)
+  const requestProgress = useRequestStore((state) => state.requestProgress)
+  const requestNextCursor = useRequestStore((state) => state.requestNextCursor)
+  const loadingMore = useRequestStore((state) => state.loadingMore)
+  const loadMoreRequests = useRequestStore((state) => state.loadMoreRequests)
+  const requestWorkspaceId = useRequestStore((state) => state.workspaceId)
   const initializeWorkspace = useRequestStore((state) => state.initializeWorkspace)
+  const syncing = useRequestStore((state) => state.syncing)
   const notice = useRequestStore((state) => state.notice)
   const clearNotice = useRequestStore((state) => state.clearNotice)
   const initializeRuntime = useRuntimeStore((state) => state.initialize)
   const theme = useThemeStore((state) => state.theme)
   const toggleTheme = useThemeStore((state) => state.toggleTheme)
   const [requestFilter, setRequestFilter] = useState<RequestFilter>('active')
+
+  usePromptRevisionNotice(requestGroups, syncing, activeId, requestWorkspaceId)
 
   useEffect(() => {
     initializeWorkspace(activeId)
@@ -46,11 +171,9 @@ export function Sidebar() {
     return () => window.clearTimeout(timer)
   }, [notice, clearNotice])
 
-  const counts = useMemo(() => ({
-    active: requests.filter((item) => matchesRequestFilter(item, 'active')).length,
-    completed: requests.filter((item) => matchesRequestFilter(item, 'completed')).length,
-    failed: requests.filter((item) => matchesRequestFilter(item, 'failed')).length,
-  }), [requests])
+  const tabActivity = useRequestTabActivity(requestGroups, requestFilter, syncing, activeId)
+  const totalRequestCount = counts.active + counts.completed + counts.failed
+  const stoppedImageCount = requestProgress.failed + requestProgress.cancelled + requestProgress.interrupted
 
   return (
     <div className={styles.container}>
@@ -64,23 +187,45 @@ export function Sidebar() {
       <PromptComposer key={activeId ?? '_scratchpad'} workspaceId={activeId} />
 
       <div className={styles.sections}>
-        <CollapsibleSection title={`Requests (${requests.length})`} defaultOpen>
+        <CollapsibleSection title={`Requests (${totalRequestCount})`} defaultOpen>
           <div className={styles.requestTabs} role="tablist" aria-label="Request status">
-            {(['active', 'completed', 'failed'] as const).map((filter) => (
-              <button
-                key={filter}
-                className={`${styles.requestTab} ${requestFilter === filter ? styles.requestTabActive : ''}`}
-                type="button"
-                role="tab"
-                aria-selected={requestFilter === filter}
-                onClick={() => setRequestFilter(filter)}
-              >
-                <span>{filter[0].toUpperCase() + filter.slice(1)}</span>
-                <span className={styles.countBadge}>{counts[filter]}</span>
-              </button>
-            ))}
+            {REQUEST_FILTERS.map((filter) => {
+              const label = REQUEST_FILTER_LABELS[filter]
+              const hasActivity = tabActivity[filter]
+              const requestLabel = `${counts[filter]} request${counts[filter] === 1 ? '' : 's'}`
+              const accessibleLabel = `${label}, ${requestLabel}${hasActivity ? ', new activity' : ''}`
+              const detail = filter === 'failed' && stoppedImageCount > 0
+                ? `${requestLabel}, ${stoppedImageCount} failed or stopped images`
+                : `${label}: ${requestLabel}`
+
+              return (
+                <button
+                  key={filter}
+                  className={`${styles.requestTab} ${requestFilter === filter ? styles.requestTabActive : ''} ${hasActivity ? `${styles.requestTabUnread} ${TAB_ACTIVITY_CLASS[filter]}` : ''}`}
+                  type="button"
+                  role="tab"
+                  aria-label={accessibleLabel}
+                  aria-selected={requestFilter === filter}
+                  data-has-new={hasActivity ? 'true' : 'false'}
+                  title={hasActivity ? `${label} has new activity. ${detail}` : detail}
+                  onClick={() => setRequestFilter(filter)}
+                >
+                  <span>{label}</span>
+                  {hasActivity && <span className={styles.tabNotice} aria-hidden="true" />}
+                  <span className={styles.countBadge}>{counts[filter]}</span>
+                </button>
+              )
+            })}
           </div>
-          <RequestList filter={requestFilter} />
+          <RequestList
+            filter={requestFilter}
+            groups={requestGroups}
+            hasMore={requestFilter !== 'active' && requestNextCursor[requestFilter] !== null}
+            loadingMore={loadingMore === requestFilter}
+            onLoadMore={() => {
+              if (requestFilter !== 'active') void loadMoreRequests(requestFilter)
+            }}
+          />
         </CollapsibleSection>
 
         <CollapsibleSection title="Reference Images" defaultOpen>
@@ -91,7 +236,7 @@ export function Sidebar() {
           <ParamPanel />
         </CollapsibleSection>
 
-        <CollapsibleSection title="Gallery" defaultOpen>
+        <CollapsibleSection title="Library" defaultOpen>
           <Gallery />
         </CollapsibleSection>
       </div>
@@ -141,8 +286,11 @@ function RuntimeIndicator() {
 
 function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
   const addRequest = useRequestStore((state) => state.addRequest)
+  const addBatchRequest = useRequestStore((state) => state.addBatchRequest)
+  const showNotice = useRequestStore((state) => state.showNotice)
   const capabilities = useRuntimeStore((state) => state.capabilities)
   const health = useRuntimeStore((state) => state.health)
+  const settings = useRuntimeStore((state) => state.settings)
   const quality = useParamStore((state) => state.quality)
   const size = useParamStore((state) => state.size)
   const customWidth = useParamStore((state) => state.customWidth)
@@ -152,10 +300,20 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
   const promptMode = useParamStore((state) => state.promptMode)
   const orchestratorModel = useParamStore((state) => state.orchestratorModel)
   const n = useParamStore((state) => state.n)
+  const useAdditionalOrchestratorInstructions = useParamStore(
+    (state) => state.useAdditionalOrchestratorInstructions,
+  )
+  const additionalOrchestratorInstructions = useParamStore(
+    (state) => state.additionalOrchestratorInstructions,
+  )
   const [prompt, setPrompt] = useState(() => (
     window.localStorage.getItem(`supporduck-draft:${workspaceId ?? '_scratchpad'}`) ?? ''
   ))
   const [submitting, setSubmitting] = useState(false)
+  const [batchOpen, setBatchOpen] = useState(false)
+  const [batchSubmitting, setBatchSubmitting] = useState(false)
+  const [saveRecipeOpen, setSaveRecipeOpen] = useState(false)
+  const batchTriggerRef = useRef<HTMLButtonElement>(null)
 
   const resolvedSize = size === 'custom' ? `${customWidth}x${customHeight}` : size
   const customSizeError = size === 'custom' ? validateCustomSize(customWidth, customHeight) : null
@@ -176,7 +334,11 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
   const healthError = health && !health.ok
     ? health.oauth.error ?? 'OAuth proxy is unavailable.'
     : null
-  const validationError = customSizeError ?? capabilityError ?? healthError
+  const additionalInstructionsError = promptMode === 'preserve' &&
+    useAdditionalOrchestratorInstructions && !additionalOrchestratorInstructions.trim()
+    ? 'Enter additional orchestrator instructions or turn the option off.'
+    : null
+  const validationError = customSizeError ?? additionalInstructionsError ?? capabilityError ?? healthError
 
   const orchestratorModels = capabilities?.orchestratorModels
     ?? PARAM_OPTIONS.orchestratorModel.map((option) => option.value)
@@ -191,10 +353,7 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
 
   useEffect(() => {
     const handleRestore = (event: Event) => {
-      const detail = (event as CustomEvent<{
-        workspaceId: string | null
-        restore: ComposerRestore
-      }>).detail
+      const detail = (event as CustomEvent<ComposerRestoreEventDetail>).detail
       if (!detail || detail.workspaceId !== workspaceId) return
 
       const restored = detail.restore
@@ -214,6 +373,15 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
       params.setParam('useQualityGuide', restored.useQualityGuide)
       params.setParam('useStyleGuide', restored.useStyleGuide)
       params.setParam('useWebSearch', restored.useWebSearch)
+      params.setParam(
+        'additionalOrchestratorInstructions',
+        restored.additionalOrchestratorInstructions ?? '',
+      )
+      params.setParam(
+        'useAdditionalOrchestratorInstructions',
+        Boolean(restored.additionalOrchestratorInstructions),
+      )
+      params.setParam('references', [])
       if (sizeOption) {
         params.setParam('size', restored.size)
       } else if (customSize) {
@@ -228,37 +396,64 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
     return () => window.removeEventListener(COMPOSER_RESTORE_EVENT, handleRestore)
   }, [workspaceId])
 
-  const handleSubmit = useCallback(async () => {
-    if (!prompt.trim() || validationError || submitting) return
+  const currentParams = useCallback((approvedPrompt: string): GenerateParams => {
     const params = useParamStore.getState()
     const needsCompression = params.format === 'webp' || params.format === 'jpeg'
+    return {
+      quality: params.quality,
+      size: resolvedSize,
+      format: params.format,
+      moderation: params.promptMode === 'direct'
+        ? 'provider_default'
+        : params.moderation === 'auto' ? 'auto' : 'low',
+      background: params.background,
+      ...(needsCompression ? { encodingQuality: params.encodingQuality } : {}),
+      ...(params.references.length > 0 ? { references: params.references } : {}),
+      n: params.n,
+      orchestratorModel: params.orchestratorModel,
+      useQualityGuide: params.useQualityGuide,
+      useStyleGuide: params.useStyleGuide,
+      useWebSearch: params.promptMode !== 'direct' && (
+        capabilities?.tools.webSearch.supportedModes.includes(params.promptMode) ?? true
+      ) && params.useWebSearch,
+      ...(params.promptMode === 'preserve' && params.useAdditionalOrchestratorInstructions
+        ? { additionalOrchestratorInstructions: params.additionalOrchestratorInstructions }
+        : {}),
+      promptMode: params.promptMode,
+      approvedPrompt,
+      enhancedPrompt: null,
+    }
+  }, [capabilities, resolvedSize])
+
+  const handleSubmit = useCallback(async () => {
+    if (!prompt.trim() || validationError || submitting || batchSubmitting) return
     setSubmitting(true)
     try {
-      await addRequest(prompt, workspaceId, {
-        quality: params.quality,
-        size: resolvedSize,
-        format: params.format,
-        moderation: params.promptMode === 'direct'
-          ? 'provider_default'
-          : params.moderation === 'auto' ? 'auto' : 'low',
-        background: params.background,
-        ...(needsCompression ? { encodingQuality: params.encodingQuality } : {}),
-        ...(params.references.length > 0 ? { references: params.references } : {}),
-        n: params.n,
-        orchestratorModel: params.orchestratorModel,
-        useQualityGuide: params.useQualityGuide,
-        useStyleGuide: params.useStyleGuide,
-        useWebSearch: params.promptMode !== 'direct' && (
-          capabilities?.tools.webSearch.supportedModes.includes(params.promptMode) ?? true
-        ) && params.useWebSearch,
-        promptMode: params.promptMode,
-        approvedPrompt: prompt,
-        enhancedPrompt: null,
-      })
+      await addRequest(prompt, workspaceId, currentParams(prompt))
     } finally {
       setSubmitting(false)
     }
-  }, [addRequest, capabilities, prompt, resolvedSize, submitting, validationError, workspaceId])
+  }, [addRequest, batchSubmitting, currentParams, prompt, submitting, validationError, workspaceId])
+
+  const handleBatchSubmit = useCallback(async (
+    runs: number,
+    dispatchPolicy: BatchDispatchPolicy,
+  ) => {
+    if (!prompt.trim() || validationError || submitting || batchSubmitting) return
+    setBatchSubmitting(true)
+    try {
+      const batchId = await addBatchRequest(
+        prompt,
+        workspaceId,
+        currentParams(prompt),
+        runs,
+        dispatchPolicy,
+      )
+      if (batchId) setBatchOpen(false)
+    } finally {
+      setBatchSubmitting(false)
+    }
+  }, [addBatchRequest, batchSubmitting, currentParams, prompt, submitting, validationError, workspaceId])
 
   return (
     <div className={styles.promptPanel}>
@@ -303,15 +498,67 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
           {imageBackendLabel} · {resolvedSize.replace('x', '×')} · {quality} · {n} image{n === 1 ? '' : 's'}
         </p>
         {validationError && <p className={styles.validationError}>{validationError}</p>}
-        <button
-          className={styles.generateBtn}
-          type="button"
-          onClick={() => { void handleSubmit() }}
-          disabled={!prompt.trim() || Boolean(validationError) || submitting}
-        >
-          {submitting && <LoaderCircle className={styles.generateSpinner} size={16} aria-hidden="true" />}
-          {submitting ? 'Queuing...' : 'Generate'}
-        </button>
+        <div className={styles.generateArea}>
+          <div className={styles.generateActions}>
+            <button
+              className={styles.generateBtn}
+              type="button"
+              onClick={() => { void handleSubmit() }}
+              disabled={!prompt.trim() || Boolean(validationError) || submitting || batchSubmitting}
+            >
+              {submitting && <LoaderCircle className={styles.generateSpinner} size={16} aria-hidden="true" />}
+              {submitting ? 'Queuing...' : 'Generate'}
+            </button>
+            <button
+              ref={batchTriggerRef}
+              className={styles.batchBtn}
+              type="button"
+              aria-expanded={batchOpen}
+              aria-haspopup="dialog"
+              aria-controls="batch-generation-popover"
+              title="Queue multiple runs"
+              disabled={!prompt.trim() || Boolean(validationError) || submitting || batchSubmitting}
+              onClick={() => setBatchOpen((open) => !open)}
+            >
+              <ListPlus size={15} aria-hidden="true" />
+              <span>Batch…</span>
+            </button>
+            <button
+              className={styles.saveRecipeBtn}
+              type="button"
+              aria-label="Save prompt and settings as recipe"
+              title="Save prompt and settings as recipe"
+              disabled={!prompt.trim() || Boolean(validationError) || submitting || batchSubmitting}
+              onClick={() => setSaveRecipeOpen(true)}
+            >
+              <BookmarkPlus size={16} aria-hidden="true" />
+            </button>
+          </div>
+          {batchOpen && (
+            <BatchPopover
+              imagesPerRun={n}
+              maxConcurrent={settings?.maxConcurrent ?? 48}
+              submitting={batchSubmitting}
+              triggerRef={batchTriggerRef}
+              onClose={() => setBatchOpen(false)}
+              onSubmit={(runs, policy) => { void handleBatchSubmit(runs, policy) }}
+            />
+          )}
+        </div>
+        {saveRecipeOpen && (
+          <SaveRecipeDialog
+            originalPrompt={prompt}
+            settings={toRecipeSettings({
+              ...currentParams(prompt),
+              referenceCount: useParamStore.getState().references.length,
+            })}
+            onClose={() => setSaveRecipeOpen(false)}
+            onSaved={(recipe) => {
+              setSaveRecipeOpen(false)
+              showNotice(`Saved “${recipe.name}” to Recipes`, 'success')
+            }}
+          />
+        )}
     </div>
   )
 }

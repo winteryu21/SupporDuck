@@ -77,6 +77,9 @@ export type ParamState = {
   useStyleGuide: boolean
   /** Optional Responses web grounding for Preserve and Adaptive modes. */
   useWebSearch: boolean
+  /** Preserve-only developer instructions appended after the built-in relay policy. */
+  useAdditionalOrchestratorInstructions: boolean
+  additionalOrchestratorInstructions: string
 
   setParam: <K extends keyof Omit<ParamState, 'setParam' | 'setPromptMode' | 'resetAll'>>(
     key: K,
@@ -102,6 +105,8 @@ const DEFAULTS: Omit<ParamState, 'setParam' | 'setPromptMode' | 'resetAll'> = {
   useQualityGuide: false,
   useStyleGuide: false,
   useWebSearch: false,
+  useAdditionalOrchestratorInstructions: false,
+  additionalOrchestratorInstructions: '',
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -154,6 +159,10 @@ export function migratePersistedParams(
     useQualityGuide: resolvedPromptMode === 'adaptive' && value.useQualityGuide === true,
     useStyleGuide: resolvedPromptMode === 'adaptive' && value.useStyleGuide === true,
     useWebSearch: value.useWebSearch === true,
+    useAdditionalOrchestratorInstructions: value.useAdditionalOrchestratorInstructions === true,
+    additionalOrchestratorInstructions: typeof value.additionalOrchestratorInstructions === 'string'
+      ? value.additionalOrchestratorInstructions
+      : '',
   }
 }
 
@@ -174,7 +183,7 @@ export const useParamStore = create<ParamState>()(
     }),
     {
       name: 'supporduck-params',
-      version: 6,
+      version: 7,
       migrate: (persisted) => migratePersistedParams(persisted),
       partialize: (state) => ({
         quality: state.quality,
@@ -191,6 +200,8 @@ export const useParamStore = create<ParamState>()(
         useQualityGuide: state.useQualityGuide,
         useStyleGuide: state.useStyleGuide,
         useWebSearch: state.useWebSearch,
+        useAdditionalOrchestratorInstructions: state.useAdditionalOrchestratorInstructions,
+        additionalOrchestratorInstructions: state.additionalOrchestratorInstructions,
       }),
     },
   ),

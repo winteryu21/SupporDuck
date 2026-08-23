@@ -95,6 +95,17 @@ export class JobRunner {
     return true
   }
 
+  cancelBatch(batchId: string): boolean {
+    const jobIds = this.repository.cancelBatch(batchId)
+    if (jobIds.length === 0) return false
+    const cancelled = new Set(jobIds)
+    for (const active of this.active.values()) {
+      if (cancelled.has(active.jobId)) active.controller.abort('Batch cancelled by user')
+    }
+    this.wake()
+    return true
+  }
+
   retry(jobId: string, scope: 'failed' | 'all'): GenerationJob | null {
     const job = this.repository.retryJob(jobId, scope)
     if (job) this.wake()

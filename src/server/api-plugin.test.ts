@@ -6,7 +6,8 @@ import {
   type CapabilitiesResponse,
   type GeneratedImage,
 } from '../shared/contracts.ts'
-import { buildCapabilities, handleApiRoute } from './api-plugin.ts'
+import { buildCapabilities, handleApiRoute, type ApiRouteOptions } from './api-plugin.ts'
+import type { ImageMeta } from './file-storage.ts'
 import { JobRepository } from './job-repository.ts'
 import { JobRunner } from './job-runner.ts'
 
@@ -69,12 +70,13 @@ afterEach(async () => {
   runner = null
 })
 
-async function startApi(): Promise<string> {
+async function startApi(options: ApiRouteOptions = {}): Promise<string> {
   repository = new JobRepository(':memory:')
   runner = new JobRunner(repository, async () => unusedImage)
   server = createServer((request, response) => {
     void handleApiRoute(request, response, repository!, runner!, {
       capabilities: async () => capabilities,
+      ...options,
     }).then((handled) => {
       if (!handled) {
         response.statusCode = 404
@@ -152,6 +154,16 @@ describe('durable job API', () => {
     expect(listed.jobs[0].status).toBe('queued')
     expect(listed.jobs[0].progress.total).toBe(2)
 
+    const overview = await fetch(`${baseUrl}/api/request-groups?workspaceId=ws_test`)
+      .then((response) => response.json())
+    expect(overview).toMatchObject({
+      counts: { active: 1, completed: 0, failed: 0 },
+      progress: { total: 2, queued: 2 },
+      groups: [expect.objectContaining({ kind: 'job', id: created.jobId, filter: 'active' })],
+    })
+    await expect(fetch(`${baseUrl}/api/jobs/${created.jobId}`).then((response) => response.json()))
+      .resolves.toMatchObject({ job: { id: created.jobId } })
+
     const cancelResponse = await fetch(`${baseUrl}/api/jobs/${created.jobId}/cancel`, { method: 'POST' })
     expect(cancelResponse.status).toBe(200)
     const cancelled = await cancelResponse.json()
@@ -169,6 +181,56 @@ describe('durable job API', () => {
 
     const deleteResponse = await fetch(`${baseUrl}/api/jobs/${created.jobId}`, { method: 'DELETE' })
     expect(deleteResponse.status).toBe(200)
+  })
+
+  it('creates and manages an atomic batch without changing global dispatch', async () => {
+    const baseUrl = await startApi()
+    const createResponse = await fetch(`${baseUrl}/api/generate-batch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        request: {
+          prompt: 'One repeated visual study',
+          approvedPrompt: 'One repeated visual study',
+          promptMode: 'preserve',
+          moderation: 'low',
+          orchestratorModel: 'gpt-5.6-terra',
+          n: 2,
+          workspaceId: 'ws_batch',
+        },
+        runs: 3,
+        dispatchPolicy: 'global',
+      }),
+    })
+    expect(createResponse.status).toBe(202)
+    const created = await createResponse.json() as { batchId: string; jobIds: string[] }
+    expect(created.jobIds).toHaveLength(3)
+
+    const listed = await fetch(`${baseUrl}/api/jobs?workspaceId=ws_batch`).then((response) => response.json())
+    expect(listed.jobs).toHaveLength(3)
+    expect(listed.jobs).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        batch: expect.objectContaining({
+          id: created.batchId,
+          runCount: 3,
+          dispatchPolicy: 'global',
+        }),
+      }),
+    ]))
+    await expect(fetch(`${baseUrl}/api/batches/${created.batchId}`).then((response) => response.json()))
+      .resolves.toMatchObject({ jobs: expect.arrayContaining([expect.objectContaining({
+        batch: expect.objectContaining({ id: created.batchId }),
+      })]) })
+
+    const cancelled = await fetch(`${baseUrl}/api/batches/${created.batchId}/cancel`, { method: 'POST' })
+    expect(cancelled.status).toBe(200)
+    await expect(cancelled.json()).resolves.toMatchObject({
+      jobs: expect.arrayContaining([expect.objectContaining({ status: 'cancelled' })]),
+    })
+
+    const removed = await fetch(`${baseUrl}/api/batches/${created.batchId}`, { method: 'DELETE' })
+    expect(removed.status).toBe(200)
+    expect(repository?.listJobs('ws_batch')).toHaveLength(0)
   })
 
   it('restores a legacy request instead of retrying it through the new pipeline', async () => {
@@ -309,18 +371,106 @@ describe('durable job API', () => {
     const updated = await fetch(`${baseUrl}/api/settings`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ maxConcurrent: 12 }),
+      body: JSON.stringify({ maxConcurrent: 128 }),
     })
     expect(updated.status).toBe(200)
-    await expect(updated.json()).resolves.toEqual({ maxConcurrent: 12 })
-    expect(repository?.getSettings()).toEqual({ maxConcurrent: 12 })
-    expect(runner?.getMaxConcurrent()).toBe(12)
+    await expect(updated.json()).resolves.toEqual({ maxConcurrent: 128 })
+    expect(repository?.getSettings()).toEqual({ maxConcurrent: 128 })
+    expect(runner?.getMaxConcurrent()).toBe(128)
 
     const invalid = await fetch(`${baseUrl}/api/settings`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ maxConcurrent: 49 }),
+      body: JSON.stringify({ maxConcurrent: 129 }),
     })
     expect(invalid.status).toBe(400)
+  })
+
+  it('stores favorites and reusable prompt recipes through the library API', async () => {
+    const metadata: ImageMeta = {
+      schemaVersion: 5,
+      filename: 'favorite.png',
+      prompt: 'A favorite image',
+      userPrompt: 'A favorite image',
+      revisedPrompt: null,
+      mode: 'preserve',
+      quality: 'high',
+      size: '1024x1232',
+      format: 'png',
+      background: 'auto',
+      outputCompression: null,
+      moderation: 'low',
+      model: 'gpt-5.6-terra',
+      provider: 'openai',
+      workspaceId: 'ws_library',
+      createdAt: Date.now(),
+      usage: null,
+      webSearchCalls: 0,
+      responseId: null,
+    }
+    const baseUrl = await startApi({
+      imageExists: () => true,
+      loadImageMetadata: async () => metadata,
+    })
+
+    const favoriteResponse = await fetch(`${baseUrl}/api/favorites`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        workspaceId: 'ws_library',
+        filename: 'favorite.png',
+        favorite: true,
+      }),
+    })
+    expect(favoriteResponse.status).toBe(200)
+    await expect(fetch(`${baseUrl}/api/favorites`).then((response) => response.json()))
+      .resolves.toMatchObject({
+        favorites: [expect.objectContaining({
+          workspaceId: 'ws_library',
+          filename: 'favorite.png',
+          entry: expect.objectContaining({ prompt: 'A favorite image' }),
+        })],
+      })
+
+    const recipeResponse = await fetch(`${baseUrl}/api/recipes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Favorite setup',
+        prompt: '  A favorite image\nwith spacing.  ',
+        settings: {
+          promptMode: 'preserve',
+          orchestratorModel: 'gpt-5.6-terra',
+          quality: 'high',
+          size: '1024x1232',
+          format: 'png',
+          moderation: 'low',
+          background: 'auto',
+          encodingQuality: null,
+          n: 2,
+          useQualityGuide: false,
+          useStyleGuide: false,
+          useWebSearch: false,
+          referenceCount: 0,
+        },
+        source: {
+          workspaceId: 'ws_library',
+          filename: 'favorite.png',
+          promptSource: 'original',
+        },
+      }),
+    })
+    expect(recipeResponse.status).toBe(201)
+    const created = await recipeResponse.json() as { recipe: { id: string } }
+    await expect(fetch(`${baseUrl}/api/recipes`).then((response) => response.json()))
+      .resolves.toMatchObject({
+        recipes: [expect.objectContaining({
+          name: 'Favorite setup',
+          prompt: '  A favorite image\nwith spacing.  ',
+        })],
+      })
+
+    const deleted = await fetch(`${baseUrl}/api/recipes/${created.recipe.id}`, { method: 'DELETE' })
+    expect(deleted.status).toBe(200)
   })
 })

@@ -78,6 +78,7 @@ export type ImageMeta = {
     moderation: string
     referenceCount: number
     useWebSearch?: boolean
+    additionalOrchestratorInstructions?: string | null
   }
   providerOutput?: {
     transport: 'oauth_responses_image_generation' | 'oauth_images_generation' | 'oauth_images_edit'
@@ -125,6 +126,7 @@ export type SaveImageOpts = {
   usage: Record<string, unknown> | null
   responseId: string | null
   useWebSearch: boolean
+  additionalOrchestratorInstructions?: string | null
   webSearchCalls: number
   webSearchSources: WebSearchSource[]
 }
@@ -391,6 +393,7 @@ export function buildImageMetadata(
       moderation: opts.moderation,
       referenceCount: opts.referenceCount,
       useWebSearch: opts.useWebSearch,
+      additionalOrchestratorInstructions: opts.additionalOrchestratorInstructions ?? null,
     },
     providerOutput: {
       transport: opts.transport,
@@ -516,6 +519,30 @@ export async function loadHistory(workspaceId: string | null): Promise<ImageMeta
   }
 
   return entries.sort((a, b) => b.createdAt - a.createdAt)
+}
+
+/** Load one sidecar from the current layout with a legacy-root fallback. */
+export async function loadImageMetadata(
+  workspaceId: string | null,
+  filename: string,
+): Promise<ImageMeta | null> {
+  if (basename(filename) !== filename || filename === '.' || filename === '..') return null
+  const dir = getWorkspaceDir(workspaceId)
+  const paths = [
+    join(dir, META_SUBDIR, `${filename}.json`),
+    join(dir, `${filename}.json`),
+  ]
+
+  for (const path of paths) {
+    try {
+      const meta = JSON.parse(await readFile(path, 'utf-8')) as ImageMeta
+      if (meta.filename !== filename) return null
+      return { ...meta, workspaceId }
+    } catch {
+      // Try the legacy location when the current sidecar is absent or invalid.
+    }
+  }
+  return null
 }
 
 /**

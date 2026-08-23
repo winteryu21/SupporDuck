@@ -3,7 +3,11 @@ import Database from 'better-sqlite3'
 import { existsSync, unlinkSync } from 'fs'
 import { randomUUID } from 'crypto'
 import { join } from 'path'
-import { generateRequestSchema, type GeneratedImage } from '../shared/contracts.ts'
+import {
+  generateRequestSchema,
+  type GeneratedImage,
+  type NormalizedCreatePromptRecipe,
+} from '../shared/contracts.ts'
 import { JobRepository } from './job-repository.ts'
 
 function request(overrides: Record<string, unknown> = {}) {
@@ -29,6 +33,30 @@ function image(filename: string): GeneratedImage {
     format: 'png',
     requestedSize: '1024x1024',
     warningCodes: [],
+  }
+}
+
+function recipe(overrides: Partial<NormalizedCreatePromptRecipe> = {}): NormalizedCreatePromptRecipe {
+  return {
+    name: 'Studio portrait setup',
+    prompt: 'A precise studio portrait',
+    settings: {
+      promptMode: 'preserve',
+      orchestratorModel: 'gpt-5.6-terra',
+      quality: 'high',
+      size: '1024x1232',
+      format: 'png',
+      moderation: 'low',
+      background: 'auto',
+      encodingQuality: null,
+      n: 4,
+      useQualityGuide: false,
+      useStyleGuide: false,
+      useWebSearch: true,
+      referenceCount: 0,
+    },
+    source: null,
+    ...overrides,
   }
 }
 
@@ -71,6 +99,145 @@ describe('JobRepository', () => {
     }
 
     expect(claims).toEqual(['job_a', 'job_b', 'job_a', 'job_b'])
+    repository.close()
+  })
+
+  it('creates globally dispatched batch runs in one durable group', () => {
+    const repository = new JobRepository(':memory:')
+    const batch = repository.createBatch(request({ n: 1 }), 3, 'global')
+
+    expect(batch.jobs).toHaveLength(3)
+    expect(batch.jobs.map((job) => job.batch)).toEqual([
+      expect.objectContaining({ id: batch.batchId, index: 0, runCount: 3, dispatchPolicy: 'global' }),
+      expect.objectContaining({ id: batch.batchId, index: 1, runCount: 3, dispatchPolicy: 'global' }),
+      expect.objectContaining({ id: batch.batchId, index: 2, runCount: 3, dispatchPolicy: 'global' }),
+    ])
+
+    const claims = [
+      repository.claimNextItem(null),
+      repository.claimNextItem(batch.jobs[0].id),
+      repository.claimNextItem(batch.jobs[1].id),
+    ]
+    expect(new Set(claims.map((claim) => claim?.jobId))).toEqual(
+      new Set(batch.jobs.map((job) => job.id)),
+    )
+    repository.close()
+  })
+
+  it('keeps a batch complete when the recent-job limit cuts through its runs', () => {
+    const repository = new JobRepository(':memory:')
+    const batch = repository.createBatch(request({ n: 1 }), 3, 'global')
+
+    const listed = repository.listJobs(null, 1)
+    expect(listed.map((job) => job.id)).toEqual(batch.jobs.map((job) => job.id).reverse())
+    repository.close()
+  })
+
+  it('counts all request groups while paging lightweight terminal summaries', () => {
+    const repository = new JobRepository(':memory:')
+    for (let index = 0; index < 4; index++) {
+      const job = repository.createJob(request({ n: 1 }), { id: `complete_${index}` })
+      const claim = repository.claimNextItem(null)!
+      expect(claim.jobId).toBe(job.id)
+      repository.completeItem(claim.itemId, image(`${index}.png`))
+    }
+    for (let index = 0; index < 3; index++) {
+      const job = repository.createJob(request({ n: 1 }), { id: `failed_${index}` })
+      const claim = repository.claimNextItem(null)!
+      expect(claim.jobId).toBe(job.id)
+      repository.failItem(claim.itemId, {
+        message: 'Rejected',
+        code: 'SAFETY_REFUSAL',
+        retryable: false,
+      }, null)
+    }
+
+    const overview = repository.listRequestGroups(null, 2)
+    expect(overview.counts).toEqual({ active: 0, completed: 4, failed: 3 })
+    expect(overview.progress).toMatchObject({ total: 7, succeeded: 4, failed: 3 })
+    expect(overview.groups.filter((group) => group.filter === 'completed')).toHaveLength(2)
+    expect(overview.groups.filter((group) => group.filter === 'failed')).toHaveLength(2)
+    expect(overview.nextCursor.completed).not.toBeNull()
+    expect(overview.nextCursor.failed).not.toBeNull()
+
+    const older = repository.listRequestGroupPage(
+      null,
+      'completed',
+      overview.nextCursor.completed!,
+      2,
+    )
+    expect(older.groups).toHaveLength(2)
+    expect(older.nextCursor).toBeNull()
+    repository.close()
+  })
+
+  it('classifies a partially successful batch as completed with its aggregate rate inputs', () => {
+    const repository = new JobRepository(':memory:')
+    const batch = repository.createBatch(request({ n: 1 }), 2, 'global')
+    const first = repository.claimNextItem(null)!
+    const second = repository.claimNextItem(first.jobId)!
+    repository.completeItem(first.itemId, image('success.png'))
+    repository.failItem(second.itemId, {
+      message: 'Rejected',
+      code: 'SAFETY_REFUSAL',
+      retryable: false,
+    }, null)
+
+    const overview = repository.listRequestGroups(null)
+    expect(overview.counts).toEqual({ active: 0, completed: 1, failed: 0 })
+    expect(overview.groups).toEqual([
+      expect.objectContaining({
+        kind: 'batch',
+        id: batch.batchId,
+        filter: 'completed',
+        progress: expect.objectContaining({ total: 2, succeeded: 1, failed: 1 }),
+      }),
+    ])
+    repository.close()
+  })
+
+  it('summarizes stored Preserve prompt integrity without reparsing image metadata', () => {
+    const repository = new JobRepository(':memory:')
+    const job = repository.createJob(request({ n: 3 }), { id: 'job_integrity' })
+    const claims = [
+      repository.claimNextItem(null)!,
+      repository.claimNextItem(job.id)!,
+      repository.claimNextItem(job.id)!,
+    ]
+
+    repository.completeItem(claims[0].itemId, {
+      ...image('unchanged.png'),
+      revisedPrompt: 'A test image',
+    })
+    repository.completeItem(claims[1].itemId, {
+      ...image('revised.png'),
+      revisedPrompt: 'A revised test image',
+    })
+    repository.completeItem(claims[2].itemId, image('not-reported.png'))
+
+    expect(repository.listRequestGroups(null).groups[0].integrity).toEqual({
+      applicable: true,
+      completed: 3,
+      unchanged: 1,
+      revised: 1,
+      notReported: 1,
+    })
+    repository.close()
+  })
+
+  it('holds later run-by-run jobs until the current run is terminal', () => {
+    const repository = new JobRepository(':memory:')
+    const batch = repository.createBatch(request({ n: 2 }), 2, 'run_by_run')
+    const first = repository.claimNextItem(null)!
+    const second = repository.claimNextItem(first.jobId)!
+
+    expect(first.jobId).toBe(batch.jobs[0].id)
+    expect(second.jobId).toBe(batch.jobs[0].id)
+    expect(repository.claimNextItem(second.jobId)).toBeNull()
+
+    repository.completeItem(first.itemId, image('first.png'))
+    repository.completeItem(second.itemId, image('second.png'))
+    expect(repository.claimNextItem(batch.jobs[0].id)?.jobId).toBe(batch.jobs[1].id)
     repository.close()
   })
 
@@ -184,6 +351,54 @@ describe('JobRepository', () => {
     }
   })
 
+  it('backfills prompt integrity for legacy Direct jobs using Preserve semantics', () => {
+    const databasePath = join(process.cwd(), 'node_modules', '.tmp', `jobs-${randomUUID()}.sqlite`)
+    try {
+      new JobRepository(databasePath).close()
+      const database = new Database(databasePath)
+      const now = Date.now()
+      const legacyRequest = {
+        prompt: 'A test image',
+        mode: 'direct',
+        model: 'gpt-5.6-terra',
+        quality: 'high',
+        size: '1024x1024',
+        format: 'png',
+        moderation: 'low',
+        background: 'opaque',
+        n: 1,
+        workspaceId: null,
+      }
+      database.prepare(`
+        INSERT INTO jobs (
+          id, workspace_id, prompt, request_json, status, outcome, created_at, updated_at
+        ) VALUES ('job_legacy_direct', NULL, 'A test image', ?, 'completed', 'full', ?, ?)
+      `).run(JSON.stringify(legacyRequest), now, now)
+      database.prepare(`
+        INSERT INTO job_items (
+          id, job_id, item_index, status, attempt, image_json, completed_at, updated_at
+        ) VALUES ('job_legacy_direct_item_0', 'job_legacy_direct', 0, 'completed', 1, ?, ?, ?)
+      `).run(JSON.stringify({ ...image('legacy.png'), revisedPrompt: 'A test image' }), now, now)
+      database.close()
+
+      const repository = new JobRepository(databasePath)
+      expect(repository.getJob('job_legacy_direct')?.request.promptMode).toBe('preserve')
+      expect(repository.listRequestGroups(null).groups[0].integrity).toEqual({
+        applicable: true,
+        completed: 1,
+        unchanged: 1,
+        revised: 0,
+        notReported: 0,
+      })
+      repository.close()
+    } finally {
+      for (const suffix of ['', '-wal', '-shm']) {
+        const path = `${databasePath}${suffix}`
+        if (existsSync(path)) unlinkSync(path)
+      }
+    }
+  })
+
   it('persists the global image concurrency setting', () => {
     const databasePath = join(process.cwd(), 'node_modules', '.tmp', `jobs-${randomUUID()}.sqlite`)
     try {
@@ -194,6 +409,61 @@ describe('JobRepository', () => {
 
       const secondProcess = new JobRepository(databasePath)
       expect(secondProcess.getSettings()).toEqual({ maxConcurrent: 17 })
+      secondProcess.close()
+    } finally {
+      for (const suffix of ['', '-wal', '-shm']) {
+        const path = `${databasePath}${suffix}`
+        if (existsSync(path)) unlinkSync(path)
+      }
+    }
+  })
+
+  it('stores favorites independently from immutable image metadata', () => {
+    const repository = new JobRepository(':memory:')
+
+    expect(repository.listImageFavorites()).toEqual([])
+    repository.setImageFavorite(null, 'scratch.png', true)
+    repository.setImageFavorite('ws_library', 'workspace.webp', true)
+    expect(repository.listImageFavorites()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ workspaceId: null, filename: 'scratch.png' }),
+      expect.objectContaining({ workspaceId: 'ws_library', filename: 'workspace.webp' }),
+    ]))
+
+    repository.setImageFavorite(null, 'scratch.png', false)
+    expect(repository.listImageFavorites()).toEqual([
+      expect.objectContaining({ workspaceId: 'ws_library', filename: 'workspace.webp' }),
+    ])
+    repository.close()
+  })
+
+  it('persists prompt recipes and their source provenance', () => {
+    const databasePath = join(process.cwd(), 'node_modules', '.tmp', `library-${randomUUID()}.sqlite`)
+    try {
+      const firstProcess = new JobRepository(databasePath)
+      const created = firstProcess.createPromptRecipe(recipe({
+        source: {
+          workspaceId: 'ws_library',
+          filename: 'source.png',
+          promptSource: 'revised',
+        },
+        settings: {
+          ...recipe().settings,
+          referenceCount: 2,
+        },
+      }))
+      firstProcess.close()
+
+      const secondProcess = new JobRepository(databasePath)
+      expect(secondProcess.listPromptRecipes()).toEqual([
+        expect.objectContaining({
+          id: created.id,
+          name: 'Studio portrait setup',
+          source: expect.objectContaining({ promptSource: 'revised' }),
+          settings: expect.objectContaining({ referenceCount: 2, n: 4 }),
+        }),
+      ])
+      expect(secondProcess.deletePromptRecipe(created.id)).toBe(true)
+      expect(secondProcess.listPromptRecipes()).toEqual([])
       secondProcess.close()
     } finally {
       for (const suffix of ['', '-wal', '-shm']) {

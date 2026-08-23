@@ -8,19 +8,25 @@ import {
   DEFAULT_ORCHESTRATOR_MODEL,
   IMAGE_FORMATS,
   MAX_IMAGES_PER_JOB,
+  batchGenerateRequestSchema,
+  createPromptRecipeSchema,
   generateRequestSchema,
+  imageFavoriteInputSchema,
   serverSettingsSchema,
   type CapabilitiesResponse,
   type ErrorResponse,
   type HealthResponse,
   type JobsResponse,
+  type NormalizedGenerateRequest,
 } from '../shared/contracts.ts'
 import {
   getImagePath,
   getMetaPath,
   getThumbPath,
   loadHistory,
+  loadImageMetadata,
   migrateExistingThumbnails,
+  type ImageMeta,
 } from './file-storage.ts'
 import { GenerationService } from './generation-service.ts'
 import { JobRepository, type LegacyJobImport } from './job-repository.ts'
@@ -268,6 +274,14 @@ function assertDirectImageBackend(capabilities: CapabilitiesResponse): void {
   }
 }
 
+function assertGenerationCapabilities(
+  request: NormalizedGenerateRequest,
+  capabilities: CapabilitiesResponse,
+): void {
+  if (request.promptMode === 'direct') assertDirectImageBackend(capabilities)
+  else assertSupportedOrchestrator(request.orchestratorModel, capabilities)
+}
+
 function serveFile(
   res: ServerResponse,
   path: string,
@@ -325,6 +339,8 @@ function handleImageRoute(req: IncomingMessage, res: ServerResponse): void {
 /** Route the JSON API without introducing a second HTTP process or framework. */
 export type ApiRouteOptions = {
   capabilities?: () => Promise<CapabilitiesResponse>
+  imageExists?: (path: string) => boolean
+  loadImageMetadata?: (workspaceId: string | null, filename: string) => Promise<ImageMeta | null>
 }
 
 export async function handleApiRoute(
@@ -336,6 +352,35 @@ export async function handleApiRoute(
 ): Promise<boolean> {
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`)
   const method = req.method ?? 'GET'
+
+  if (method === 'POST' && url.pathname === '/api/generate-batch') {
+    const parsed = batchGenerateRequestSchema.safeParse(await readBody(req))
+    if (!parsed.success) {
+      json(res, 400, {
+        error: 'Batch generation parameters are invalid',
+        code: 'VALIDATION_ERROR',
+        details: parsed.error.issues.map((issue) => ({
+          path: issue.path.join('.'),
+          message: issue.message,
+        })),
+      } satisfies ErrorResponse)
+      return true
+    }
+
+    const capabilities = await (options.capabilities ?? readCapabilities)()
+    assertGenerationCapabilities(parsed.data.request, capabilities)
+    const batch = repository.createBatch(
+      parsed.data.request,
+      parsed.data.runs,
+      parsed.data.dispatchPolicy,
+    )
+    runner.wake()
+    json(res, 202, {
+      batchId: batch.batchId,
+      jobIds: batch.jobs.map((job) => job.id),
+    })
+    return true
+  }
 
   if (method === 'POST' && url.pathname === '/api/generate') {
     const parsed = generateRequestSchema.safeParse(await readBody(req))
@@ -352,14 +397,42 @@ export async function handleApiRoute(
     }
 
     const capabilities = await (options.capabilities ?? readCapabilities)()
-    if (parsed.data.promptMode === 'direct') {
-      assertDirectImageBackend(capabilities)
-    } else {
-      assertSupportedOrchestrator(parsed.data.orchestratorModel, capabilities)
-    }
+    assertGenerationCapabilities(parsed.data, capabilities)
     const job = repository.createJob(parsed.data)
     runner.wake()
     json(res, 202, { jobId: job.id })
+    return true
+  }
+
+  if (method === 'GET' && url.pathname === '/api/request-groups') {
+    const workspaceId = url.searchParams.get('workspaceId') || null
+    if (!isWorkspaceId(workspaceId)) {
+      throw new HttpError(400, 'INVALID_WORKSPACE', 'Invalid workspaceId')
+    }
+    json(res, 200, repository.listRequestGroups(workspaceId))
+    return true
+  }
+
+  if (method === 'GET' && url.pathname === '/api/request-groups/page') {
+    const workspaceId = url.searchParams.get('workspaceId') || null
+    if (!isWorkspaceId(workspaceId)) {
+      throw new HttpError(400, 'INVALID_WORKSPACE', 'Invalid workspaceId')
+    }
+    const parsed = z.object({
+      filter: z.enum(['completed', 'failed']),
+      before: z.coerce.number().int().positive(),
+    }).safeParse({
+      filter: url.searchParams.get('filter'),
+      before: url.searchParams.get('before'),
+    })
+    if (!parsed.success) {
+      throw new HttpError(400, 'INVALID_REQUEST_PAGE', 'Request page parameters are invalid')
+    }
+    json(res, 200, repository.listRequestGroupPage(
+      workspaceId,
+      parsed.data.filter,
+      parsed.data.before,
+    ))
     return true
   }
 
@@ -394,6 +467,42 @@ export async function handleApiRoute(
       repository.importLegacyJob(job satisfies LegacyJobImport)
     ))
     json(res, 200, { imported: imported.length })
+    return true
+  }
+
+  const batchAction = /^\/api\/batches\/([^/]+)\/cancel$/.exec(url.pathname)
+  if (method === 'POST' && batchAction) {
+    const batchId = decodePathPart(batchAction[1])
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(batchId)) {
+      throw new HttpError(400, 'INVALID_BATCH_ID', 'Invalid batch ID')
+    }
+    if (!runner.cancelBatch(batchId)) {
+      throw new HttpError(409, 'NOT_CANCELLABLE', 'Batch has no active runs to cancel')
+    }
+    json(res, 200, { jobs: repository.listBatchJobs(batchId) })
+    return true
+  }
+
+  const batchDelete = /^\/api\/batches\/([^/]+)$/.exec(url.pathname)
+  if (method === 'GET' && batchDelete) {
+    const batchId = decodePathPart(batchDelete[1])
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(batchId)) {
+      throw new HttpError(400, 'INVALID_BATCH_ID', 'Invalid batch ID')
+    }
+    const jobs = repository.listBatchJobs(batchId)
+    if (jobs.length === 0) throw new HttpError(404, 'BATCH_NOT_FOUND', 'Batch not found')
+    json(res, 200, { jobs })
+    return true
+  }
+  if (method === 'DELETE' && batchDelete) {
+    const batchId = decodePathPart(batchDelete[1])
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(batchId)) {
+      throw new HttpError(400, 'INVALID_BATCH_ID', 'Invalid batch ID')
+    }
+    if (!repository.deleteBatch(batchId)) {
+      throw new HttpError(409, 'NOT_DELETABLE', 'Only terminal batches can be removed')
+    }
+    json(res, 200, { ok: true })
     return true
   }
 
@@ -435,6 +544,7 @@ export async function handleApiRoute(
           useQualityGuide: request.useQualityGuide,
           useStyleGuide: request.useStyleGuide,
           useWebSearch: request.useWebSearch,
+          additionalOrchestratorInstructions: request.additionalOrchestratorInstructions,
         },
       } satisfies ErrorResponse)
       return true
@@ -446,6 +556,16 @@ export async function handleApiRoute(
   }
 
   const jobDelete = /^\/api\/jobs\/([^/]+)$/.exec(url.pathname)
+  if (method === 'GET' && jobDelete) {
+    const jobId = decodePathPart(jobDelete[1])
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(jobId)) {
+      throw new HttpError(400, 'INVALID_JOB_ID', 'Invalid job ID')
+    }
+    const job = repository.getJob(jobId)
+    if (!job) throw new HttpError(404, 'JOB_NOT_FOUND', 'Job not found')
+    json(res, 200, { job })
+    return true
+  }
   if (method === 'DELETE' && jobDelete) {
     const jobId = decodePathPart(jobDelete[1])
     if (!repository.deleteJob(jobId)) {
@@ -481,6 +601,90 @@ export async function handleApiRoute(
     const settings = repository.setSettings(parsed.data)
     runner.setMaxConcurrent(settings.maxConcurrent)
     json(res, 200, settings)
+    return true
+  }
+
+  if (method === 'GET' && url.pathname === '/api/favorites') {
+    const metadataLoader = options.loadImageMetadata ?? loadImageMetadata
+    const pathExists = options.imageExists ?? existsSync
+    const favorites = (await Promise.all(repository.listImageFavorites().map(async (favorite) => {
+      const path = resolveGeneratedImagePath(favorite.workspaceId, favorite.filename)
+      if (!path || !pathExists(path)) return null
+      const entry = await metadataLoader(favorite.workspaceId, favorite.filename)
+      return entry ? { ...favorite, entry } : null
+    }))).filter((favorite) => favorite !== null)
+    json(res, 200, { favorites })
+    return true
+  }
+
+  if (method === 'POST' && url.pathname === '/api/favorites') {
+    const parsed = imageFavoriteInputSchema.safeParse(await readBody(req))
+    if (!parsed.success) {
+      json(res, 400, {
+        error: 'Favorite parameters are invalid',
+        code: 'VALIDATION_ERROR',
+        details: parsed.error.issues.map((issue) => ({
+          path: issue.path.join('.'),
+          message: issue.message,
+        })),
+      } satisfies ErrorResponse)
+      return true
+    }
+    const filepath = resolveGeneratedImagePath(parsed.data.workspaceId, parsed.data.filename)
+    if (!filepath) throw new HttpError(400, 'INVALID_PATH', 'Invalid image path')
+    if (parsed.data.favorite && !(options.imageExists ?? existsSync)(filepath)) {
+      throw new HttpError(404, 'NOT_FOUND', 'Image not found')
+    }
+    const favorite = repository.setImageFavorite(
+      parsed.data.workspaceId,
+      parsed.data.filename,
+      parsed.data.favorite,
+    )
+    json(res, 200, { favorite })
+    return true
+  }
+
+  if (method === 'GET' && url.pathname === '/api/recipes') {
+    json(res, 200, { recipes: repository.listPromptRecipes() })
+    return true
+  }
+
+  if (method === 'POST' && url.pathname === '/api/recipes') {
+    const parsed = createPromptRecipeSchema.safeParse(await readBody(req))
+    if (!parsed.success) {
+      json(res, 400, {
+        error: 'Recipe parameters are invalid',
+        code: 'VALIDATION_ERROR',
+        details: parsed.error.issues.map((issue) => ({
+          path: issue.path.join('.'),
+          message: issue.message,
+        })),
+      } satisfies ErrorResponse)
+      return true
+    }
+    if (parsed.data.source) {
+      const filepath = resolveGeneratedImagePath(
+        parsed.data.source.workspaceId,
+        parsed.data.source.filename,
+      )
+      if (!filepath || !(options.imageExists ?? existsSync)(filepath)) {
+        throw new HttpError(404, 'SOURCE_IMAGE_NOT_FOUND', 'Recipe source image not found')
+      }
+    }
+    json(res, 201, { recipe: repository.createPromptRecipe(parsed.data) })
+    return true
+  }
+
+  const recipeDelete = /^\/api\/recipes\/([^/]+)$/.exec(url.pathname)
+  if (method === 'DELETE' && recipeDelete) {
+    const recipeId = decodePathPart(recipeDelete[1])
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(recipeId)) {
+      throw new HttpError(400, 'INVALID_RECIPE_ID', 'Invalid recipe ID')
+    }
+    if (!repository.deletePromptRecipe(recipeId)) {
+      throw new HttpError(404, 'RECIPE_NOT_FOUND', 'Recipe not found')
+    }
+    json(res, 200, { ok: true })
     return true
   }
 

@@ -1,24 +1,59 @@
 import { create } from 'zustand'
 import {
   ApiError,
+  apiCancelBatch,
   apiCancelJob,
+  apiDeleteBatch,
   apiDeleteJob,
   apiImportLegacyJobs,
-  apiLoadJobs,
+  apiLoadBatch,
+  apiLoadJob,
+  apiLoadRequestGroupPage,
+  apiLoadRequestGroups,
   apiRetryJob,
+  apiSubmitBatch,
   apiSubmitGenerate,
+  type BatchDispatchPolicy,
   type GenerateRequest,
   type GeneratedImage,
   type GenerationJob,
   type LegacyJobPayload,
 } from '../api/client.ts'
-import { validateImageSize } from '../shared/contracts.ts'
+import {
+  validateImageSize,
+  type ErrorResponse,
+  type JobProgress,
+  type RequestGroupCounts,
+  type RequestGroupSummary,
+} from '../shared/contracts.ts'
 
 const ACTIVE_POLL_MS = 1_000
 const IDLE_POLL_MS = 5_000
 const LEGACY_STORAGE_KEY = 'supporduck-requests'
 const LEGACY_MIGRATION_MARKER = 'supporduck-jobs-migrated-v1'
 export const COMPOSER_RESTORE_EVENT = 'supporduck:restore-composer'
+
+export type ComposerRestore = NonNullable<ErrorResponse['restore']>
+export type ComposerRestoreEventDetail = {
+  workspaceId: string | null
+  restore: ComposerRestore
+  referenceCount?: number
+}
+
+/** Restore a saved request into the current workspace composer without generating it. */
+export function restoreComposer(
+  workspaceId: string | null,
+  restore: ComposerRestore,
+  referenceCount = 0,
+): void {
+  window.localStorage.setItem(
+    `supporduck-draft:${workspaceId ?? '_scratchpad'}`,
+    restore.prompt,
+  )
+  window.dispatchEvent(new CustomEvent<ComposerRestoreEventDetail>(COMPOSER_RESTORE_EVENT, {
+    detail: { workspaceId, restore, referenceCount },
+  }))
+}
 
 export type RequestItem = GenerationJob
 export type GenerateParams = Omit<GenerateRequest, 'prompt' | 'workspaceId' | 'requestId'>
@@ -36,6 +71,7 @@ export type GalleryView = {
   actualHeight: number | null
   actualFormat: string | null
   warningCodes: string[]
+  referenceCount: number
 }
 
 export type UiNotice = {
@@ -46,8 +82,16 @@ export type UiNotice = {
 
 type RequestState = {
   requests: RequestItem[]
+  requestGroups: RequestGroupSummary[]
+  requestCounts: RequestGroupCounts
+  requestProgress: JobProgress
+  requestNextCursor: Record<'completed' | 'failed', number | null>
+  requestLoadedMore: Record<'completed' | 'failed', boolean>
+  loadingMore: 'completed' | 'failed' | null
+  selectionLoading: boolean
   workspaceId: string | null
   selectedId: string | null
+  selectedBatchId: string | null
   galleryView: GalleryView | null
   galleryEntries: GalleryView[]
   syncing: boolean
@@ -55,18 +99,30 @@ type RequestState = {
   notice: UiNotice | null
   initializeWorkspace: (workspaceId: string | null) => void
   refreshJobs: () => Promise<void>
+  loadMoreRequests: (filter: 'completed' | 'failed') => Promise<void>
   addRequest: (
     prompt: string,
     workspaceId: string | null,
     params: GenerateParams,
   ) => Promise<string | null>
+  addBatchRequest: (
+    prompt: string,
+    workspaceId: string | null,
+    params: GenerateParams,
+    runs: number,
+    dispatchPolicy: BatchDispatchPolicy,
+  ) => Promise<string | null>
   cancelRequest: (id: string) => Promise<void>
+  cancelBatch: (id: string) => Promise<void>
   retryRequest: (id: string, scope?: 'failed' | 'all') => Promise<void>
   selectRequest: (id: string | null) => void
+  selectBatch: (id: string | null) => void
   dismissRequest: (id: string) => Promise<void>
+  dismissBatch: (id: string) => Promise<void>
   setGalleryView: (view: GalleryView | null) => void
   setGalleryEntries: (entries: GalleryView[]) => void
   navigateGallery: (delta: number) => void
+  showNotice: (message: string, kind?: UiNotice['kind']) => void
   clearNotice: () => void
 }
 
@@ -86,6 +142,18 @@ let pollTimer: ReturnType<typeof setTimeout> | null = null
 let pollEpoch = 0
 let legacyMigration: Promise<void> | null = null
 let noticeId = 0
+const DETAIL_CACHE_LIMIT = 4
+const detailCache = new Map<string, RequestItem[]>()
+
+function cacheRequestDetails(key: string, jobs: RequestItem[]): void {
+  detailCache.delete(key)
+  detailCache.set(key, jobs)
+  while (detailCache.size > DETAIL_CACHE_LIMIT) {
+    const oldest = detailCache.keys().next().value as string | undefined
+    if (!oldest) break
+    detailCache.delete(oldest)
+  }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -210,10 +278,6 @@ async function migrateLegacyRequests(): Promise<void> {
   window.localStorage.setItem(LEGACY_MIGRATION_MARKER, 'done')
 }
 
-function isActive(job: GenerationJob): boolean {
-  return job.status === 'queued' || job.status === 'running' || job.status === 'retry_wait'
-}
-
 function setNotice(message: string, kind: UiNotice['kind']): UiNotice {
   noticeId += 1
   return { id: noticeId, message, kind }
@@ -224,23 +288,78 @@ function schedulePoll(workspaceId: string | null, epoch: number, delay: number):
   pollTimer = setTimeout(() => { void pollJobs(workspaceId, epoch) }, delay)
 }
 
+function sortRequestGroups(groups: RequestGroupSummary[]): RequestGroupSummary[] {
+  return [...groups].sort((left, right) => {
+    if (right.createdAt !== left.createdAt) return right.createdAt - left.createdAt
+    return right.seq - left.seq
+  })
+}
+
+function mergeRequestOverview(
+  current: RequestGroupSummary[],
+  incoming: RequestGroupSummary[],
+): RequestGroupSummary[] {
+  const next = new Map<string, RequestGroupSummary>()
+  for (const group of incoming) next.set(group.key, group)
+  for (const group of current) {
+    if (group.filter !== 'active' && !next.has(group.key)) next.set(group.key, group)
+  }
+  return sortRequestGroups([...next.values()])
+}
+
+async function loadSelectedJobs(
+  selectedId: string | null,
+  selectedBatchId: string | null,
+): Promise<RequestItem[]> {
+  if (selectedBatchId) {
+    const jobs = (await apiLoadBatch(selectedBatchId)).jobs
+    cacheRequestDetails(`batch:${selectedBatchId}`, jobs)
+    return jobs
+  }
+  if (selectedId) {
+    const jobs = [(await apiLoadJob(selectedId)).job]
+    cacheRequestDetails(`job:${selectedId}`, jobs)
+    return jobs
+  }
+  return []
+}
+
 async function pollJobs(workspaceId: string | null, epoch: number): Promise<void> {
   if (epoch !== pollEpoch) return
   try {
-    const response = await apiLoadJobs(workspaceId)
+    const selection = useRequestStore.getState()
+    const [response, selectedJobs] = await Promise.all([
+      apiLoadRequestGroups(workspaceId),
+      loadSelectedJobs(selection.selectedId, selection.selectedBatchId).catch(() => null),
+    ])
     if (epoch !== pollEpoch) return
     useRequestStore.setState((state) => ({
-      requests: response.jobs,
+      requests: state.selectedId === selection.selectedId &&
+        state.selectedBatchId === selection.selectedBatchId && selectedJobs
+        ? selectedJobs
+        : state.requests,
+      requestGroups: mergeRequestOverview(state.requestGroups, response.groups),
+      requestCounts: response.counts,
+      requestProgress: response.progress,
+      requestNextCursor: {
+        completed: state.requestLoadedMore.completed
+          ? state.requestNextCursor.completed
+          : response.nextCursor.completed,
+        failed: state.requestLoadedMore.failed
+          ? state.requestNextCursor.failed
+          : response.nextCursor.failed,
+      },
+      selectionLoading: state.selectedId === selection.selectedId &&
+        state.selectedBatchId === selection.selectedBatchId
+        ? false
+        : state.selectionLoading,
       syncing: false,
       syncError: null,
-      selectedId: state.selectedId && response.byId[state.selectedId]
-        ? state.selectedId
-        : null,
     }))
     schedulePoll(
       workspaceId,
       epoch,
-      response.jobs.some(isActive) ? ACTIVE_POLL_MS : IDLE_POLL_MS,
+      response.counts.active > 0 ? ACTIVE_POLL_MS : IDLE_POLL_MS,
     )
   } catch (error) {
     if (epoch !== pollEpoch) return
@@ -261,10 +380,35 @@ function beginPolling(workspaceId: string | null): void {
   void legacyMigration.finally(() => schedulePoll(workspaceId, epoch, 0))
 }
 
+function emptyRequestCounts(): RequestGroupCounts {
+  return { active: 0, completed: 0, failed: 0 }
+}
+
+function emptyRequestProgress(): JobProgress {
+  return {
+    total: 0,
+    succeeded: 0,
+    failed: 0,
+    running: 0,
+    queued: 0,
+    retryWaiting: 0,
+    cancelled: 0,
+    interrupted: 0,
+  }
+}
+
 export const useRequestStore = create<RequestState>((set, get) => ({
   requests: [],
+  requestGroups: [],
+  requestCounts: emptyRequestCounts(),
+  requestProgress: emptyRequestProgress(),
+  requestNextCursor: { completed: null, failed: null },
+  requestLoadedMore: { completed: false, failed: false },
+  loadingMore: null,
+  selectionLoading: false,
   workspaceId: null,
   selectedId: null,
+  selectedBatchId: null,
   galleryView: null,
   galleryEntries: [],
   syncing: true,
@@ -272,10 +416,19 @@ export const useRequestStore = create<RequestState>((set, get) => ({
   notice: null,
 
   initializeWorkspace: (workspaceId) => {
+    detailCache.clear()
     set({
       workspaceId,
       requests: [],
+      requestGroups: [],
+      requestCounts: emptyRequestCounts(),
+      requestProgress: emptyRequestProgress(),
+      requestNextCursor: { completed: null, failed: null },
+      requestLoadedMore: { completed: false, failed: false },
+      loadingMore: null,
+      selectionLoading: false,
       selectedId: null,
+      selectedBatchId: null,
       galleryView: null,
       galleryEntries: [],
       syncing: true,
@@ -285,10 +438,55 @@ export const useRequestStore = create<RequestState>((set, get) => ({
   },
 
   refreshJobs: async () => {
-    const workspaceId = get().workspaceId
-    const response = await apiLoadJobs(workspaceId)
+    const snapshot = get()
+    const workspaceId = snapshot.workspaceId
+    const [response, selectedJobs] = await Promise.all([
+      apiLoadRequestGroups(workspaceId),
+      loadSelectedJobs(snapshot.selectedId, snapshot.selectedBatchId).catch(() => null),
+    ])
     if (get().workspaceId !== workspaceId) return
-    set({ requests: response.jobs, syncing: false, syncError: null })
+    set((state) => ({
+      requests: selectedJobs ?? state.requests,
+      requestGroups: mergeRequestOverview(state.requestGroups, response.groups),
+      requestCounts: response.counts,
+      requestProgress: response.progress,
+      requestNextCursor: {
+        completed: state.requestLoadedMore.completed
+          ? state.requestNextCursor.completed
+          : response.nextCursor.completed,
+        failed: state.requestLoadedMore.failed
+          ? state.requestNextCursor.failed
+          : response.nextCursor.failed,
+      },
+      selectionLoading: false,
+      syncing: false,
+      syncError: null,
+    }))
+  },
+
+  loadMoreRequests: async (filter) => {
+    const state = get()
+    const cursor = state.requestNextCursor[filter]
+    if (cursor === null || state.loadingMore !== null) return
+    const workspaceId = state.workspaceId
+    set({ loadingMore: filter })
+    try {
+      const response = await apiLoadRequestGroupPage(workspaceId, filter, cursor)
+      if (get().workspaceId !== workspaceId) return
+      set((current) => {
+        const groups = new Map(current.requestGroups.map((group) => [group.key, group]))
+        for (const group of response.groups) groups.set(group.key, group)
+        return {
+          requestGroups: sortRequestGroups([...groups.values()]),
+          requestNextCursor: { ...current.requestNextCursor, [filter]: response.nextCursor },
+          requestLoadedMore: { ...current.requestLoadedMore, [filter]: true },
+          loadingMore: null,
+        }
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to load older requests'
+      set({ loadingMore: null, notice: setNotice(message, 'error') })
+    }
   },
 
   addRequest: async (prompt, workspaceId, params) => {
@@ -296,7 +494,10 @@ export const useRequestStore = create<RequestState>((set, get) => ({
       const result = await apiSubmitGenerate({ prompt, workspaceId, ...params })
       if (get().workspaceId === workspaceId) {
         set({
+          requests: [],
           selectedId: result.jobId,
+          selectedBatchId: null,
+          selectionLoading: true,
           galleryView: null,
           notice: setNotice('Request added to the server queue', 'success'),
         })
@@ -305,6 +506,32 @@ export const useRequestStore = create<RequestState>((set, get) => ({
       return result.jobId
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to submit request'
+      set({ notice: setNotice(message, 'error') })
+      return null
+    }
+  },
+
+  addBatchRequest: async (prompt, workspaceId, params, runs, dispatchPolicy) => {
+    try {
+      const result = await apiSubmitBatch({
+        request: { prompt, workspaceId, ...params },
+        runs,
+        dispatchPolicy,
+      })
+      if (get().workspaceId === workspaceId) {
+        set({
+          requests: [],
+          selectedId: null,
+          selectedBatchId: result.batchId,
+          selectionLoading: true,
+          galleryView: null,
+          notice: setNotice(`${runs} runs added to the server queue`, 'success'),
+        })
+        schedulePoll(workspaceId, pollEpoch, 0)
+      }
+      return result.batchId
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to submit batch'
       set({ notice: setNotice(message, 'error') })
       return null
     }
@@ -324,11 +551,29 @@ export const useRequestStore = create<RequestState>((set, get) => ({
     }
   },
 
+  cancelBatch: async (id) => {
+    try {
+      const response = await apiCancelBatch(id)
+      const replacements = new Map(response.jobs.map((job) => [job.id, job]))
+      set((state) => ({
+        requests: state.requests.map((job) => replacements.get(job.id) ?? job),
+        notice: setNotice('Batch cancellation requested', 'info'),
+      }))
+      schedulePoll(get().workspaceId, pollEpoch, 0)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to cancel batch'
+      set({ notice: setNotice(message, 'error') })
+    }
+  },
+
   retryRequest: async (id, scope = 'failed') => {
     try {
       const response = await apiRetryJob(id, scope)
       set({
+        requests: [],
         selectedId: response.jobId,
+        selectedBatchId: null,
+        selectionLoading: true,
         galleryView: null,
         notice: setNotice(scope === 'failed' ? 'Failed images queued again' : 'Full request queued again', 'success'),
       })
@@ -336,13 +581,7 @@ export const useRequestStore = create<RequestState>((set, get) => ({
     } catch (error) {
       if (error instanceof ApiError && error.code === 'PROMPT_REVIEW_REQUIRED' && error.restore) {
         const workspaceId = get().workspaceId
-        window.localStorage.setItem(
-          `supporduck-draft:${workspaceId ?? '_scratchpad'}`,
-          error.restore.prompt,
-        )
-        window.dispatchEvent(new CustomEvent(COMPOSER_RESTORE_EVENT, {
-          detail: { workspaceId, restore: error.restore },
-        }))
+        restoreComposer(workspaceId, error.restore)
         set({ notice: setNotice('Legacy request restored to the composer', 'info') })
         return
       }
@@ -351,32 +590,107 @@ export const useRequestStore = create<RequestState>((set, get) => ({
     }
   },
 
-  selectRequest: (id) => set({ selectedId: id, galleryView: null }),
+  selectRequest: (id) => {
+    const current = get()
+    if (id && current.selectedId === id && (
+      current.selectionLoading || current.requests.some((job) => job.id === id)
+    )) return
+    const cached = id ? detailCache.get(`job:${id}`) ?? [] : []
+    set({
+      requests: cached,
+      selectedId: id,
+      selectedBatchId: null,
+      selectionLoading: id !== null && cached.length === 0,
+      galleryView: null,
+    })
+    if (!id) return
+    void apiLoadJob(id).then(({ job }) => {
+      cacheRequestDetails(`job:${id}`, [job])
+      if (get().selectedId === id) set({ requests: [job], selectionLoading: false })
+    }).catch((error: unknown) => {
+      if (get().selectedId !== id) return
+      const message = error instanceof Error ? error.message : 'Failed to load request details'
+      set({ selectionLoading: false, notice: setNotice(message, 'error') })
+    })
+  },
+
+  selectBatch: (id) => {
+    const current = get()
+    if (id && current.selectedBatchId === id && (
+      current.selectionLoading || current.requests.some((job) => job.batch?.id === id)
+    )) return
+    const cached = id ? detailCache.get(`batch:${id}`) ?? [] : []
+    set({
+      requests: cached,
+      selectedId: null,
+      selectedBatchId: id,
+      selectionLoading: id !== null && cached.length === 0,
+      galleryView: null,
+    })
+    if (!id) return
+    void apiLoadBatch(id).then(({ jobs }) => {
+      cacheRequestDetails(`batch:${id}`, jobs)
+      if (get().selectedBatchId === id) set({ requests: jobs, selectionLoading: false })
+    }).catch((error: unknown) => {
+      if (get().selectedBatchId !== id) return
+      const message = error instanceof Error ? error.message : 'Failed to load batch details'
+      set({ selectionLoading: false, notice: setNotice(message, 'error') })
+    })
+  },
 
   dismissRequest: async (id) => {
     try {
       await apiDeleteJob(id)
+      detailCache.delete(`job:${id}`)
       set((state) => ({
         requests: state.requests.filter((job) => job.id !== id),
+        requestGroups: state.requestGroups.filter((group) => group.key !== `job:${id}`),
         selectedId: state.selectedId === id ? null : state.selectedId,
       }))
+      schedulePoll(get().workspaceId, pollEpoch, 0)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to remove request'
       set({ notice: setNotice(message, 'error') })
     }
   },
 
-  setGalleryView: (view) => set({ galleryView: view, selectedId: null }),
+  dismissBatch: async (id) => {
+    try {
+      await apiDeleteBatch(id)
+      detailCache.delete(`batch:${id}`)
+      set((state) => ({
+        requests: state.requests.filter((job) => job.batch?.id !== id),
+        requestGroups: state.requestGroups.filter((group) => group.key !== `batch:${id}`),
+        selectedBatchId: state.selectedBatchId === id ? null : state.selectedBatchId,
+      }))
+      schedulePoll(get().workspaceId, pollEpoch, 0)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to remove batch'
+      set({ notice: setNotice(message, 'error') })
+    }
+  },
+
+  setGalleryView: (view) => set({
+    galleryView: view,
+    selectedId: null,
+    selectedBatchId: null,
+    selectionLoading: false,
+  }),
   setGalleryEntries: (entries) => set({ galleryEntries: entries }),
 
   navigateGallery: (delta) => {
     const { galleryView, galleryEntries } = get()
     if (!galleryView || galleryEntries.length === 0) return
-    const index = galleryEntries.findIndex((entry) => entry.filename === galleryView.filename)
+    const index = galleryEntries.findIndex((entry) => (
+      entry.filename === galleryView.filename && entry.workspaceId === galleryView.workspaceId
+    ))
     if (index === -1) return
     const nextIndex = Math.max(0, Math.min(galleryEntries.length - 1, index + delta))
-    if (nextIndex !== index) set({ galleryView: galleryEntries[nextIndex], selectedId: null })
+    if (nextIndex !== index) {
+      set({ galleryView: galleryEntries[nextIndex], selectedId: null, selectedBatchId: null })
+    }
   },
 
+  showNotice: (message, kind = 'info') => set({ notice: setNotice(message, kind) }),
   clearNotice: () => set({ notice: null }),
 }))

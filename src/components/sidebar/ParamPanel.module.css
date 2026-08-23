@@ -300,3 +300,78 @@
   font-size: var(--text-xs);
   color: var(--text-tertiary);
 }
+
+.switchRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  cursor: pointer;
+}
+
+.switchInput {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.switchTrack {
+  position: relative;
+  width: 32px;
+  height: 18px;
+  flex: 0 0 auto;
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  transition: background-color var(--duration-fast) var(--ease-out),
+              border-color var(--duration-fast) var(--ease-out);
+}
+
+.switchTrack::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  background: var(--text-tertiary);
+  border-radius: 50%;
+  transition: transform var(--duration-fast) var(--ease-out),
+              background-color var(--duration-fast) var(--ease-out);
+}
+
+.switchInput:checked + .switchTrack {
+  background: var(--accent-muted);
+  border-color: var(--accent-solid);
+}
+
+.switchInput:checked + .switchTrack::after {
+  background: var(--accent-solid);
+  transform: translateX(14px);
+}
+
+.switchInput:focus-visible + .switchTrack {
+  outline: 2px solid var(--accent-solid);
+  outline-offset: 2px;
+}
+
+.instructionsInput {
+  width: 100%;
+  min-height: 84px;
+  resize: vertical;
+  padding: var(--space-2);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  outline: none;
+}
+
+.instructionsInput:focus {
+  border-color: var(--accent-solid);
+  box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.15);
+}

@@ -49,6 +49,9 @@ export function entryToGalleryView(entry: HistoryEntry): GalleryView {
         ? 'provider_default'
         : storedModeration === 'auto' ? 'auto' : 'low',
       useWebSearch: promptMode !== 'direct' && request?.useWebSearch === true,
+      additionalOrchestratorInstructions: promptMode === 'preserve'
+        ? request?.additionalOrchestratorInstructions ?? null
+        : null,
       encodingQuality: request?.encodingQuality ?? entry.outputCompression ?? undefined,
     },
     requestedSize: request?.size ?? entry.requested?.size ?? entry.size,
@@ -56,5 +59,6 @@ export function entryToGalleryView(entry: HistoryEntry): GalleryView {
     actualHeight: entry.providerOutput?.height ?? entry.actual?.height ?? null,
     actualFormat: entry.storedOutput?.format ?? entry.actual?.format ?? format(entry.format),
     warningCodes: entry.warningCodes ?? [],
+    referenceCount: request?.referenceCount ?? 0,
   }
 }

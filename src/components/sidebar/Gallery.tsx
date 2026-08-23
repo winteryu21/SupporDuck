@@ -1,9 +1,11 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { createPortal } from 'react-dom'
+import { Maximize2, Star } from 'lucide-react'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
 import { useRequestStore } from '../../stores/useRequestStore.ts'
+import { imageLibraryKey, useLibraryStore } from '../../stores/useLibraryStore.ts'
 import { apiLoadHistory, getThumbUrl, type HistoryEntry } from '../../api/client.ts'
-import { GalleryPopup } from './GalleryPopup.tsx'
+import { LibraryPopup } from './LibraryPopup.tsx'
 import { entryToGalleryView } from './gallery-view.ts'
 import styles from './Gallery.module.css'
 
@@ -14,14 +16,14 @@ import styles from './Gallery.module.css'
  */
 export function Gallery() {
   const activeId = useWorkspaceStore((s) => s.activeId)
-  // Only track completed count to trigger reload — NOT the full requests array
-  const completedCount = useRequestStore((s) =>
-    s.requests.reduce((n, r) => n + (r.status === 'completed' ? 1 : 0), 0),
-  )
+  // Track the server-wide successful image count without subscribing to request details.
+  const completedCount = useRequestStore((s) => s.requestProgress.succeeded)
   const galleryView = useRequestStore((s) => s.galleryView)
   const setGalleryView = useRequestStore((s) => s.setGalleryView)
   const setGalleryEntries = useRequestStore((s) => s.setGalleryEntries)
   const navigateGallery = useRequestStore((s) => s.navigateGallery)
+  const favorites = useLibraryStore((state) => state.favorites)
+  const initializeLibrary = useLibraryStore((state) => state.initialize)
 
   const [entries, setEntries] = useState<HistoryEntry[]>([])
   const [loading, setLoading] = useState(false)
@@ -53,12 +55,16 @@ export function Gallery() {
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void loadEntries()
+      void initializeLibrary()
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [completedCount, loadEntries])
+  }, [completedCount, initializeLibrary, loadEntries])
 
   /** Determine which filename is currently "selected" for highlighting. */
-  const selectedFilename = galleryView?.filename ?? null
+  const selectedFilename = galleryView?.workspaceId === activeId ? galleryView.filename : null
+  const favoriteKeys = new Set(favorites.map((favorite) => (
+    imageLibraryKey(favorite.workspaceId, favorite.filename)
+  )))
 
   // Auto-scroll to selected thumbnail
   useEffect(() => {
@@ -80,59 +86,60 @@ export function Gallery() {
     }
     el.addEventListener('wheel', handler, { passive: false })
     return () => el.removeEventListener('wheel', handler)
-  }, [navigateGallery])
-
-  if (loading && entries.length === 0) {
-    return <p className={styles.empty}>Loading...</p>
-  }
-
-  if (loadError && entries.length === 0) {
-    return <p className={styles.empty} role="alert" aria-live="polite">{loadError}</p>
-  }
-
-  if (entries.length === 0) {
-    return <p className={styles.empty}>No images yet</p>
-  }
+  }, [entries.length, navigateGallery])
 
   return (
     <>
       {loadError && <p className={styles.loadError} role="alert" aria-live="polite">{loadError}</p>}
       <div className={styles.wrapper}>
-        <div className={styles.grid} ref={gridRef}>
-          {entries.map((entry) => {
-            const thumbUrl = getThumbUrl(entry.workspaceId, entry.filename)
-            const isSelected = selectedFilename === entry.filename
+        {entries.length > 0 ? (
+          <div className={styles.grid} ref={gridRef}>
+            {entries.map((entry) => {
+              const thumbUrl = getThumbUrl(entry.workspaceId, entry.filename)
+              const isSelected = selectedFilename === entry.filename
+              const isFavorite = favoriteKeys.has(imageLibraryKey(entry.workspaceId, entry.filename))
 
-            return (
-              <button
-                key={entry.filename}
-                data-filename={entry.filename}
-                className={`${styles.thumb} ${isSelected ? styles.thumbSelected : ''}`}
-                onClick={() => setGalleryView(entryToGalleryView(entry))}
-                title={entry.prompt}
-              >
-                <img
-                  src={thumbUrl}
-                  alt={entry.prompt}
-                  className={styles.thumbImg}
-                  loading="lazy"
-                  onError={() => setLoadError(`Failed to load ${entry.filename}`)}
-                />
-              </button>
-            )
-          })}
-        </div>
+              return (
+                <button
+                  key={entry.filename}
+                  data-filename={entry.filename}
+                  className={`${styles.thumb} ${isSelected ? styles.thumbSelected : ''}`}
+                  onClick={() => {
+                    setGalleryEntries(entries.map(entryToGalleryView))
+                    setGalleryView(entryToGalleryView(entry))
+                  }}
+                  title={entry.prompt}
+                >
+                  <img
+                    src={thumbUrl}
+                    alt={entry.prompt}
+                    className={styles.thumbImg}
+                    loading="lazy"
+                    onError={() => setLoadError(`Failed to load ${entry.filename}`)}
+                  />
+                  {isFavorite && (
+                    <span className={styles.favoriteMark} title="Favorite">
+                      <Star size={11} fill="currentColor" aria-hidden="true" />
+                    </span>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+        ) : (
+          <p className={styles.empty}>{loading ? 'Loading...' : 'No images yet'}</p>
+        )}
         <button
           className={styles.expandBtn}
           onClick={() => setPopupOpen(true)}
-          title="Open full gallery"
-          aria-label="Open full gallery"
+          title="Open Library"
+          aria-label="Open Library"
         >
-          ⤢
+          <Maximize2 size={16} aria-hidden="true" />
         </button>
       </div>
       {popupOpen && createPortal(
-        <GalleryPopup onClose={() => setPopupOpen(false)} />,
+        <LibraryPopup onClose={() => setPopupOpen(false)} />,
         document.body,
       )}
     </>

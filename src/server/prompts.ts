@@ -42,11 +42,15 @@ export function buildOrchestratorPrompt(opts: {
   useQualityGuide?: boolean
   useStyleGuide?: boolean
   useWebSearch?: boolean
+  additionalInstructions?: string | null
 }): string {
   if (opts.mode === 'preserve') {
-    return opts.useWebSearch
-      ? `${PRESERVE_PROMPT} ${PRESERVE_WEB_SEARCH_GUIDE}`
-      : PRESERVE_PROMPT
+    const parts = [PRESERVE_PROMPT]
+    if (opts.useWebSearch) parts.push(PRESERVE_WEB_SEARCH_GUIDE)
+    if (opts.additionalInstructions) {
+      parts.push(`Additional user-provided orchestrator instructions:\n${opts.additionalInstructions}`)
+    }
+    return parts.join('\n\n')
   }
 
   const parts = [ADAPTIVE_PROMPT]

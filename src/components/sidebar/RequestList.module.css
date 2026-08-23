@@ -43,7 +43,7 @@
   font-size: var(--text-xs);
   font-weight: var(--weight-semibold);
   color: var(--text-tertiary);
-  min-width: 28px;
+  min-width: 34px;
   padding-top: 1px;
   font-variant-numeric: tabular-nums;
 }
@@ -68,10 +68,25 @@
 /* ── Status badge ── */
 .status {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-1);
+  max-width: 100%;
   font-size: var(--text-xs);
   font-weight: var(--weight-medium);
+  line-height: 1.35;
+}
+
+.integrity {
+  width: fit-content;
+  color: var(--warning);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  line-height: 1.35;
+}
+
+.statusLabel {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .statusQueued {
@@ -106,8 +121,10 @@
 
 .spinner {
   display: inline-block;
+  flex-shrink: 0;
   width: 10px;
   height: 10px;
+  margin-top: 3px;
   border: 1.5px solid rgba(139, 92, 246, 0.3);
   border-top-color: var(--accent-solid);
   border-radius: 50%;
@@ -170,4 +187,9 @@
 .showMoreBtn:hover {
   color: var(--text-primary);
   background-color: var(--bg-hover);
+}
+
+.showMoreBtn:disabled {
+  cursor: wait;
+  opacity: 0.6;
 }

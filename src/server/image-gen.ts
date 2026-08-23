@@ -268,6 +268,7 @@ export function buildResponsesImagePayload(
           useQualityGuide: request.useQualityGuide,
           useStyleGuide: request.useStyleGuide,
           useWebSearch: request.useWebSearch,
+          additionalInstructions: request.additionalOrchestratorInstructions,
         }),
       },
       { role: 'user', content: buildResponsesUserContent(request) },

@@ -17,6 +17,7 @@ export class GenerationService {
           useQualityGuide: item.request.useQualityGuide,
           useStyleGuide: item.request.useStyleGuide,
           useWebSearch: item.request.useWebSearch,
+          additionalInstructions: item.request.additionalOrchestratorInstructions,
         })
       : null
     const saved = await saveGeneratedImage(result.b64, {
@@ -46,6 +47,7 @@ export class GenerationService {
       usage: result.usage,
       responseId: result.responseId,
       useWebSearch: item.request.useWebSearch,
+      additionalOrchestratorInstructions: item.request.additionalOrchestratorInstructions ?? null,
       webSearchCalls: result.webSearchCalls,
       webSearchSources: result.webSearchSources,
     })

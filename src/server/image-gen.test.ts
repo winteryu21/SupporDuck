@@ -151,6 +151,21 @@ describe('integrated OAuth Responses generation', () => {
     expect(JSON.stringify(payload)).not.toMatch(/web_search|gpt-image|output_format|compression|"n"/)
   })
 
+  it('appends custom Preserve instructions without changing the image prompt', () => {
+    const additional = 'Keep the relay concise and do not add contextual framing.'
+    const input = request({ additionalOrchestratorInstructions: additional })
+    const payload = buildResponsesImagePayload(input)
+    const messages = payload.input as Array<{ role: string; content: string }>
+
+    expect(messages[0].content).toContain('Relay the user input to image_generation verbatim')
+    expect(messages[0].content).toContain(`Additional user-provided orchestrator instructions:\n${additional}`)
+    expect(messages[1]).toEqual({ role: 'user', content: input.prompt })
+    expect(generateRequestSchema.safeParse({
+      ...input,
+      promptMode: 'adaptive',
+    }).success).toBe(false)
+  })
+
   it('allows Adaptive guidance without changing the user message', () => {
     const input = request({
       promptMode: 'adaptive',

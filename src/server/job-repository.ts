@@ -11,16 +11,28 @@ import {
   MAX_AUTO_RETRIES,
   PIPELINE_VERSION,
   generateRequestSchema,
+  recipeSettingsSchema,
+  recipeSourceSchema,
+  type BatchDispatchPolicy,
   type GeneratedImage,
+  type GenerationBatchRef,
   type GenerationJob,
   type GenerationJobItem,
+  type ImageFavorite,
   type JobProgress,
   type JobStatus,
+  type NormalizedCreatePromptRecipe,
   type NormalizedGenerateRequest,
+  type PromptRecipe,
   type PublicGenerateRequest,
+  type RequestGroupFilter,
+  type RequestGroupPageResponse,
+  type RequestGroupsResponse,
+  type RequestGroupSummary,
   type PromptMode,
   type ServerSettings,
 } from '../shared/contracts.ts'
+import { classifyPromptIntegrity, type PromptIntegrityStatus } from '../shared/prompt-integrity.ts'
 
 const DEFAULT_DB_PATH = join(homedir(), '.supporduck', 'supporduck.sqlite')
 
@@ -30,6 +42,7 @@ type JobRow = {
   workspace_id: string | null
   prompt: string
   request_json: string
+  prompt_mode: PromptMode | null
   prepared_prompt: string | null
   status: JobStatus
   outcome: 'full' | 'partial' | null
@@ -37,6 +50,18 @@ type JobRow = {
   error_code: string | null
   cancel_requested: number
   source_job_id: string | null
+  batch_id: string | null
+  batch_index: number | null
+  created_at: number
+  updated_at: number
+}
+
+type BatchRow = {
+  seq: number
+  id: string
+  workspace_id: string | null
+  run_count: number
+  dispatch_policy: BatchDispatchPolicy
   created_at: number
   updated_at: number
 }
@@ -52,6 +77,7 @@ type ItemRow = {
   error_code: string | null
   retryable: number
   image_json: string | null
+  prompt_integrity: PromptIntegrityStatus | null
   started_at: number | null
   completed_at: number | null
   updated_at: number
@@ -60,6 +86,22 @@ type ItemRow = {
 type ClaimedRow = ItemRow & {
   request_json: string
   prepared_prompt: string | null
+}
+
+type FavoriteRow = {
+  workspace_id: string
+  filename: string
+  favorited_at: number
+}
+
+type RecipeRow = {
+  id: string
+  name: string
+  prompt: string
+  settings_json: string
+  source_json: string | null
+  created_at: number
+  updated_at: number
 }
 
 export type ClaimedJobItem = {
@@ -84,6 +126,179 @@ export type LegacyJobImport = {
   requestedCount: number
   error: string | null
   createdAt: number
+}
+
+export type CreatedBatch = {
+  batchId: string
+  jobs: GenerationJob[]
+}
+
+const REQUEST_GROUP_PAGE_SIZE = 50
+
+type RequestGroupRow = {
+  group_key: string
+  kind: 'job' | 'batch'
+  group_id: string
+  display_seq: number
+  run_count: number
+  dispatch_policy: BatchDispatchPolicy | null
+  prompt: string
+  created_at: number
+  updated_at: number
+  sort_seq: number
+  total: number
+  succeeded: number
+  failed: number
+  running: number
+  queued: number
+  retry_waiting: number
+  cancelled: number
+  interrupted: number
+  attempt: number | null
+  next_retry_at: number | null
+  error: string | null
+  error_code: string | null
+  cancel_requested: number
+  integrity_applicable: number
+  integrity_completed: number
+  integrity_unchanged: number
+  integrity_revised: number
+  integrity_not_reported: number
+  filter: RequestGroupFilter
+}
+
+type RequestOverviewRow = RequestGroupRow & {
+  active_groups: number
+  completed_groups: number
+  failed_groups: number
+  all_total: number
+  all_succeeded: number
+  all_failed: number
+  all_running: number
+  all_queued: number
+  all_retry_waiting: number
+  all_cancelled: number
+  all_interrupted: number
+}
+
+function requestGroupCte(workspaceId: string | null): string {
+  const workspaceClause = workspaceId === null
+    ? 'j.workspace_id IS NULL'
+    : 'j.workspace_id = @workspaceId'
+  return `
+    WITH item_progress AS MATERIALIZED (
+      SELECT
+        ji.job_id,
+        COUNT(*) AS total,
+        SUM(CASE WHEN ji.status = 'completed' THEN 1 ELSE 0 END) AS succeeded,
+        SUM(CASE WHEN ji.status = 'failed' THEN 1 ELSE 0 END) AS failed,
+        SUM(CASE WHEN ji.status = 'running' THEN 1 ELSE 0 END) AS running,
+        SUM(CASE WHEN ji.status = 'queued' THEN 1 ELSE 0 END) AS queued,
+        SUM(CASE WHEN ji.status = 'retry_wait' THEN 1 ELSE 0 END) AS retry_waiting,
+        SUM(CASE WHEN ji.status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled,
+        SUM(CASE WHEN ji.status = 'interrupted' THEN 1 ELSE 0 END) AS interrupted,
+        SUM(CASE WHEN ji.prompt_integrity IS NOT NULL THEN 1 ELSE 0 END) AS integrity_completed,
+        SUM(CASE WHEN ji.prompt_integrity = 'unchanged' THEN 1 ELSE 0 END) AS integrity_unchanged,
+        SUM(CASE WHEN ji.prompt_integrity = 'revised' THEN 1 ELSE 0 END) AS integrity_revised,
+        SUM(CASE WHEN ji.prompt_integrity = 'not_reported' THEN 1 ELSE 0 END) AS integrity_not_reported,
+        MAX(ji.attempt) AS attempt,
+        MIN(ji.next_retry_at) AS next_retry_at
+      FROM job_items ji
+      JOIN jobs j ON j.id = ji.job_id
+      WHERE ${workspaceClause}
+      GROUP BY ji.job_id
+    ),
+    progress_grouped AS (
+      SELECT
+        CASE WHEN j.batch_id IS NULL THEN 'job:' || j.id ELSE 'batch:' || j.batch_id END AS group_key,
+        CASE WHEN j.batch_id IS NULL THEN 'job' ELSE 'batch' END AS kind,
+        COALESCE(j.batch_id, j.id) AS group_id,
+        MAX(CASE WHEN j.batch_id IS NULL THEN j.seq ELSE b.seq END) AS display_seq,
+        MAX(COALESCE(b.run_count, 1)) AS run_count,
+        MAX(b.dispatch_policy) AS dispatch_policy,
+        MIN(j.prompt) AS prompt,
+        MIN(COALESCE(b.created_at, j.created_at)) AS created_at,
+        MAX(j.updated_at) AS updated_at,
+        MAX(j.seq) AS sort_seq,
+        SUM(ip.total) AS total,
+        SUM(ip.succeeded) AS succeeded,
+        SUM(ip.failed) AS failed,
+        SUM(ip.running) AS running,
+        SUM(ip.queued) AS queued,
+        SUM(ip.retry_waiting) AS retry_waiting,
+        SUM(ip.cancelled) AS cancelled,
+        SUM(ip.interrupted) AS interrupted,
+        MAX(ip.attempt) AS attempt,
+        MIN(ip.next_retry_at) AS next_retry_at,
+        MAX(j.error) AS error,
+        MAX(j.error_code) AS error_code,
+        CASE
+          WHEN SUM(CASE WHEN j.status IN ('queued', 'running', 'retry_wait') THEN 1 ELSE 0 END) > 0
+            AND SUM(CASE
+              WHEN j.status IN ('queued', 'running', 'retry_wait') AND j.cancel_requested = 0 THEN 1
+              ELSE 0
+            END) = 0
+          THEN 1 ELSE 0
+        END AS cancel_requested,
+        MAX(CASE WHEN j.prompt_mode = 'preserve' THEN 1 ELSE 0 END) AS integrity_applicable,
+        SUM(ip.integrity_completed) AS integrity_completed,
+        SUM(ip.integrity_unchanged) AS integrity_unchanged,
+        SUM(ip.integrity_revised) AS integrity_revised,
+        SUM(ip.integrity_not_reported) AS integrity_not_reported
+      FROM jobs j
+      LEFT JOIN job_batches b ON b.id = j.batch_id
+      JOIN item_progress ip ON ip.job_id = j.id
+      WHERE ${workspaceClause}
+      GROUP BY group_key, kind, group_id
+    ),
+    classified AS (
+      SELECT progress_grouped.*,
+        CASE
+          WHEN running + queued + retry_waiting > 0 THEN 'active'
+          WHEN succeeded > 0 THEN 'completed'
+          ELSE 'failed'
+        END AS filter
+      FROM progress_grouped
+    )
+  `
+}
+
+function toRequestGroupSummary(row: RequestGroupRow): RequestGroupSummary {
+  return {
+    key: row.group_key,
+    kind: row.kind,
+    id: row.group_id,
+    seq: row.display_seq,
+    runCount: row.run_count,
+    dispatchPolicy: row.dispatch_policy,
+    prompt: row.prompt,
+    progress: {
+      total: row.total,
+      succeeded: row.succeeded,
+      failed: row.failed,
+      running: row.running,
+      queued: row.queued,
+      retryWaiting: row.retry_waiting,
+      cancelled: row.cancelled,
+      interrupted: row.interrupted,
+    },
+    filter: row.filter,
+    attempt: row.attempt ?? 0,
+    maxRetries: MAX_AUTO_RETRIES,
+    nextRetryAt: row.next_retry_at,
+    error: row.error,
+    errorCode: row.error_code,
+    cancelRequested: row.cancel_requested === 1,
+    integrity: {
+      applicable: row.integrity_applicable === 1,
+      completed: row.integrity_completed,
+      unchanged: row.integrity_unchanged,
+      revised: row.integrity_revised,
+      notReported: row.integrity_not_reported,
+    },
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
 }
 
 function createId(prefix: string): string {
@@ -194,12 +409,23 @@ export class JobRepository {
 
   private migrate(): void {
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS job_batches (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        workspace_id TEXT,
+        run_count INTEGER NOT NULL,
+        dispatch_policy TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS jobs (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         id TEXT NOT NULL UNIQUE,
         workspace_id TEXT,
         prompt TEXT NOT NULL,
         request_json TEXT NOT NULL,
+        prompt_mode TEXT,
         prepared_prompt TEXT,
         status TEXT NOT NULL,
         outcome TEXT,
@@ -207,6 +433,8 @@ export class JobRepository {
         error_code TEXT,
         cancel_requested INTEGER NOT NULL DEFAULT 0,
         source_job_id TEXT,
+        batch_id TEXT,
+        batch_index INTEGER,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
@@ -222,6 +450,7 @@ export class JobRepository {
         error_code TEXT,
         retryable INTEGER NOT NULL DEFAULT 0,
         image_json TEXT,
+        prompt_integrity TEXT,
         started_at INTEGER,
         completed_at INTEGER,
         updated_at INTEGER NOT NULL,
@@ -234,10 +463,86 @@ export class JobRepository {
         updated_at INTEGER NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS image_favorites (
+        workspace_id TEXT NOT NULL,
+        filename TEXT NOT NULL,
+        favorited_at INTEGER NOT NULL,
+        PRIMARY KEY (workspace_id, filename)
+      );
+
+      CREATE TABLE IF NOT EXISTS prompt_recipes (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        settings_json TEXT NOT NULL,
+        source_json TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
       CREATE INDEX IF NOT EXISTS idx_jobs_workspace_created
         ON jobs(workspace_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_jobs_workspace_status
+        ON jobs(workspace_id, status, seq DESC);
       CREATE INDEX IF NOT EXISTS idx_job_items_schedulable
         ON job_items(status, next_retry_at, job_id, item_index);
+      CREATE INDEX IF NOT EXISTS idx_image_favorites_recent
+        ON image_favorites(favorited_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_prompt_recipes_recent
+        ON prompt_recipes(updated_at DESC);
+    `)
+
+    const jobColumns = this.db.prepare('PRAGMA table_info(jobs)').all() as Array<{ name: string }>
+    const columnNames = new Set(jobColumns.map((column) => column.name))
+    if (!columnNames.has('batch_id')) this.db.exec('ALTER TABLE jobs ADD COLUMN batch_id TEXT')
+    if (!columnNames.has('batch_index')) this.db.exec('ALTER TABLE jobs ADD COLUMN batch_index INTEGER')
+    if (!columnNames.has('prompt_mode')) this.db.exec('ALTER TABLE jobs ADD COLUMN prompt_mode TEXT')
+    const itemColumns = this.db.prepare('PRAGMA table_info(job_items)').all() as Array<{ name: string }>
+    const itemColumnNames = new Set(itemColumns.map((column) => column.name))
+    if (!itemColumnNames.has('prompt_integrity')) {
+      this.db.exec('ALTER TABLE job_items ADD COLUMN prompt_integrity TEXT')
+    }
+    this.db.exec(`
+      UPDATE jobs
+      SET prompt_mode = CASE
+        WHEN json_extract(request_json, '$.pipelineVersion') = '${PIPELINE_VERSION}'
+          THEN json_extract(request_json, '$.promptMode')
+        WHEN COALESCE(
+          json_extract(request_json, '$.promptMode'),
+          json_extract(request_json, '$.mode')
+        ) IN ('direct', 'preserve')
+          THEN 'preserve'
+        WHEN COALESCE(
+          json_extract(request_json, '$.promptMode'),
+          json_extract(request_json, '$.mode')
+        ) = 'faithful'
+          THEN 'direct'
+        ELSE 'adaptive'
+      END
+      WHERE prompt_mode IS NULL;
+
+      UPDATE job_items AS ji
+      SET prompt_integrity = (
+        SELECT CASE
+          WHEN COALESCE(json_extract(ji.image_json, '$.revisedPrompt'), '') = '' THEN 'not_reported'
+          WHEN json_extract(ji.image_json, '$.revisedPrompt') =
+            COALESCE(json_extract(j.request_json, '$.approvedPrompt'), j.prompt)
+          THEN 'unchanged'
+          ELSE 'revised'
+        END
+        FROM jobs j
+        WHERE j.id = ji.job_id AND j.prompt_mode = 'preserve'
+      )
+      WHERE ji.prompt_integrity IS NULL
+        AND ji.status = 'completed'
+        AND ji.image_json IS NOT NULL
+        AND EXISTS (
+          SELECT 1 FROM jobs j WHERE j.id = ji.job_id AND j.prompt_mode = 'preserve'
+        );
+    `)
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_jobs_batch
+        ON jobs(batch_id, batch_index);
     `)
   }
 
@@ -267,6 +572,88 @@ export class JobRepository {
     return this.getSettings()
   }
 
+  listImageFavorites(): ImageFavorite[] {
+    const rows = this.db.prepare<[], FavoriteRow>(`
+      SELECT workspace_id, filename, favorited_at
+      FROM image_favorites
+      ORDER BY favorited_at DESC
+    `).all()
+    return rows.map((row) => ({
+      workspaceId: row.workspace_id || null,
+      filename: row.filename,
+      favoritedAt: row.favorited_at,
+    }))
+  }
+
+  setImageFavorite(
+    workspaceId: string | null,
+    filename: string,
+    favorite: boolean,
+  ): ImageFavorite | null {
+    const key = workspaceId ?? ''
+    if (!favorite) {
+      this.db.prepare(`
+        DELETE FROM image_favorites
+        WHERE workspace_id = @workspaceId AND filename = @filename
+      `).run({ workspaceId: key, filename })
+      return null
+    }
+
+    const favoritedAt = Date.now()
+    this.db.prepare(`
+      INSERT INTO image_favorites (workspace_id, filename, favorited_at)
+      VALUES (@workspaceId, @filename, @favoritedAt)
+      ON CONFLICT(workspace_id, filename) DO UPDATE SET favorited_at = excluded.favorited_at
+    `).run({ workspaceId: key, filename, favoritedAt })
+    return { workspaceId, filename, favoritedAt }
+  }
+
+  listPromptRecipes(): PromptRecipe[] {
+    const rows = this.db.prepare<[], RecipeRow>(`
+      SELECT * FROM prompt_recipes ORDER BY updated_at DESC
+    `).all()
+    return rows.flatMap((row) => {
+      try {
+        return [this.toPromptRecipe(row)]
+      } catch (error) {
+        console.warn(`[library] Ignoring invalid recipe ${row.id}:`, error)
+        return []
+      }
+    })
+  }
+
+  createPromptRecipe(input: NormalizedCreatePromptRecipe): PromptRecipe {
+    const id = createId('recipe')
+    const now = Date.now()
+    this.db.prepare(`
+      INSERT INTO prompt_recipes (
+        id, name, prompt, settings_json, source_json, created_at, updated_at
+      ) VALUES (
+        @id, @name, @prompt, @settingsJson, @sourceJson, @now, @now
+      )
+    `).run({
+      id,
+      name: input.name,
+      prompt: input.prompt,
+      settingsJson: JSON.stringify(input.settings),
+      sourceJson: input.source ? JSON.stringify(input.source) : null,
+      now,
+    })
+    return {
+      id,
+      name: input.name,
+      prompt: input.prompt,
+      settings: input.settings,
+      source: input.source,
+      createdAt: now,
+      updatedAt: now,
+    }
+  }
+
+  deletePromptRecipe(id: string): boolean {
+    return this.db.prepare('DELETE FROM prompt_recipes WHERE id = @id').run({ id }).changes === 1
+  }
+
   createJob(
     request: NormalizedGenerateRequest,
     options: { id?: string; sourceJobId?: string | null } = {},
@@ -279,15 +666,18 @@ export class JobRepository {
     const insert = this.db.transaction(() => {
       this.db.prepare(`
         INSERT INTO jobs (
-          id, workspace_id, prompt, request_json, status, source_job_id, created_at, updated_at
+          id, workspace_id, prompt, request_json, prompt_mode, status, source_job_id,
+          created_at, updated_at
         ) VALUES (
-          @id, @workspaceId, @prompt, @requestJson, 'queued', @sourceJobId, @now, @now
+          @id, @workspaceId, @prompt, @requestJson, @promptMode, 'queued', @sourceJobId,
+          @now, @now
         )
       `).run({
         id,
         workspaceId: request.workspaceId,
         prompt: request.prompt,
         requestJson: JSON.stringify(request),
+        promptMode: request.promptMode,
         sourceJobId: options.sourceJobId ?? null,
         now,
       })
@@ -307,6 +697,71 @@ export class JobRepository {
     return job
   }
 
+  /** Create repeated runs atomically while retaining image-granular child jobs. */
+  createBatch(
+    request: NormalizedGenerateRequest,
+    runs: number,
+    dispatchPolicy: BatchDispatchPolicy,
+  ): CreatedBatch {
+    const batchId = createId('batch')
+    const now = Date.now()
+    const insert = this.db.transaction(() => {
+      this.db.prepare(`
+        INSERT INTO job_batches (
+          id, workspace_id, run_count, dispatch_policy, created_at, updated_at
+        ) VALUES (
+          @id, @workspaceId, @runCount, @dispatchPolicy, @now, @now
+        )
+      `).run({
+        id: batchId,
+        workspaceId: request.workspaceId,
+        runCount: runs,
+        dispatchPolicy,
+        now,
+      })
+
+      const insertJob = this.db.prepare(`
+        INSERT INTO jobs (
+          id, workspace_id, prompt, request_json, prompt_mode, status, source_job_id,
+          batch_id, batch_index, created_at, updated_at
+        ) VALUES (
+          @id, @workspaceId, @prompt, @requestJson, @promptMode, 'queued', NULL,
+          @batchId, @batchIndex, @now, @now
+        )
+      `)
+      const insertItem = this.db.prepare(`
+        INSERT INTO job_items (id, job_id, item_index, status, updated_at)
+        VALUES (@id, @jobId, @itemIndex, 'queued', @now)
+      `)
+      const requestJson = JSON.stringify({ ...request, requestId: undefined })
+
+      for (let index = 0; index < runs; index++) {
+        const jobId = `${batchId}_run_${index + 1}`
+        insertJob.run({
+          id: jobId,
+          workspaceId: request.workspaceId,
+          prompt: request.prompt,
+          requestJson,
+          promptMode: request.promptMode,
+          batchId,
+          batchIndex: index,
+          now,
+        })
+        for (let itemIndex = 0; itemIndex < request.n; itemIndex++) {
+          insertItem.run({
+            id: `${jobId}_item_${itemIndex}`,
+            jobId,
+            itemIndex,
+            now,
+          })
+        }
+      }
+    })
+    insert()
+
+    return { batchId, jobs: this.listBatchJobs(batchId) }
+  }
+
   /** Import terminal browser-owned jobs once without scheduling upstream work. */
   importLegacyJob(input: LegacyJobImport): GenerationJob {
     const existing = this.getJob(input.id)
@@ -318,9 +773,9 @@ export class JobRepository {
     const insert = this.db.transaction(() => {
       this.db.prepare(`
         INSERT INTO jobs (
-          id, workspace_id, prompt, request_json, status, created_at, updated_at
+          id, workspace_id, prompt, request_json, prompt_mode, status, created_at, updated_at
         ) VALUES (
-          @id, @workspaceId, @prompt, @requestJson, @status, @createdAt, @now
+          @id, @workspaceId, @prompt, @requestJson, @promptMode, @status, @createdAt, @now
         )
       `).run({
         id: input.id,
@@ -329,6 +784,7 @@ export class JobRepository {
         requestJson: JSON.stringify(request, (key, value) => (
           key === 'pipelineVersion' ? undefined : value
         )),
+        promptMode: request.promptMode,
         status: input.status,
         createdAt,
         now,
@@ -337,10 +793,10 @@ export class JobRepository {
       const insertItem = this.db.prepare(`
         INSERT INTO job_items (
           id, job_id, item_index, status, attempt, error, error_code,
-          retryable, image_json, completed_at, updated_at
+          retryable, image_json, prompt_integrity, completed_at, updated_at
         ) VALUES (
           @id, @jobId, @itemIndex, @status, @attempt, @error, @errorCode,
-          0, @imageJson, @completedAt, @now
+          0, @imageJson, @promptIntegrity, @completedAt, @now
         )
       `)
       for (let index = 0; index < input.requestedCount; index++) {
@@ -360,6 +816,9 @@ export class JobRepository {
           error: image ? null : input.error ?? defaultError,
           errorCode: image ? null : status === 'interrupted' ? 'LEGACY_INTERRUPTED' : 'LEGACY_FAILED',
           imageJson: image ? JSON.stringify(image) : null,
+          promptIntegrity: image && request.promptMode === 'preserve'
+            ? classifyPromptIntegrity(request.approvedPrompt, image.revisedPrompt)
+            : null,
           completedAt: createdAt,
           now,
         })
@@ -381,14 +840,153 @@ export class JobRepository {
   }
 
   listJobs(workspaceId: string | null, limit = 200): GenerationJob[] {
-    const rows = workspaceId === null
+    const recentRows = workspaceId === null
       ? this.db.prepare<[{ limit: number }], JobRow>(`
-          SELECT * FROM jobs WHERE workspace_id IS NULL ORDER BY created_at DESC LIMIT @limit
+          SELECT * FROM jobs WHERE workspace_id IS NULL ORDER BY seq DESC LIMIT @limit
         `).all({ limit })
       : this.db.prepare<[{ workspaceId: string; limit: number }], JobRow>(`
-          SELECT * FROM jobs WHERE workspace_id = @workspaceId ORDER BY created_at DESC LIMIT @limit
+          SELECT * FROM jobs WHERE workspace_id = @workspaceId ORDER BY seq DESC LIMIT @limit
         `).all({ workspaceId, limit })
-    return rows.map((row) => this.toJob(row))
+    const activeRows = workspaceId === null
+      ? this.db.prepare<[], JobRow>(`
+          SELECT * FROM jobs
+          WHERE workspace_id IS NULL AND status IN ('queued', 'running', 'retry_wait')
+        `).all()
+      : this.db.prepare<[{ workspaceId: string }], JobRow>(`
+          SELECT * FROM jobs
+          WHERE workspace_id = @workspaceId AND status IN ('queued', 'running', 'retry_wait')
+        `).all({ workspaceId })
+
+    const rows = new Map([...recentRows, ...activeRows].map((row) => [row.id, row]))
+    const batchIds = new Set([...rows.values()].flatMap((row) => row.batch_id ? [row.batch_id] : []))
+    const batchRows = this.db.prepare<[{ batchId: string }], JobRow>(
+      'SELECT * FROM jobs WHERE batch_id = @batchId',
+    )
+    for (const batchId of batchIds) {
+      for (const row of batchRows.all({ batchId })) rows.set(row.id, row)
+    }
+
+    return [...rows.values()]
+      .sort((left, right) => right.seq - left.seq)
+      .map((row) => this.toJob(row))
+  }
+
+  listRequestGroups(
+    workspaceId: string | null,
+    limit = REQUEST_GROUP_PAGE_SIZE,
+  ): RequestGroupsResponse {
+    const rows = this.db.prepare(`
+      ${requestGroupCte(workspaceId)},
+      ranked AS (
+        SELECT classified.*,
+          ROW_NUMBER() OVER (PARTITION BY filter ORDER BY sort_seq DESC) AS page_index
+        FROM classified
+      ),
+      stats AS (
+        SELECT
+          SUM(CASE WHEN filter = 'active' THEN 1 ELSE 0 END) AS active_groups,
+          SUM(CASE WHEN filter = 'completed' THEN 1 ELSE 0 END) AS completed_groups,
+          SUM(CASE WHEN filter = 'failed' THEN 1 ELSE 0 END) AS failed_groups,
+          COALESCE(SUM(total), 0) AS all_total,
+          COALESCE(SUM(succeeded), 0) AS all_succeeded,
+          COALESCE(SUM(failed), 0) AS all_failed,
+          COALESCE(SUM(running), 0) AS all_running,
+          COALESCE(SUM(queued), 0) AS all_queued,
+          COALESCE(SUM(retry_waiting), 0) AS all_retry_waiting,
+          COALESCE(SUM(cancelled), 0) AS all_cancelled,
+          COALESCE(SUM(interrupted), 0) AS all_interrupted
+        FROM classified
+      )
+      SELECT ranked.*, stats.*
+      FROM ranked CROSS JOIN stats
+      WHERE ranked.filter = 'active' OR ranked.page_index <= @limit
+      ORDER BY ranked.sort_seq DESC
+    `).all({ ...(workspaceId === null ? {} : { workspaceId }), limit }) as RequestOverviewRow[]
+
+    const first = rows[0]
+    const counts = {
+      active: first?.active_groups ?? 0,
+      completed: first?.completed_groups ?? 0,
+      failed: first?.failed_groups ?? 0,
+    }
+    const progress = {
+      total: first?.all_total ?? 0,
+      succeeded: first?.all_succeeded ?? 0,
+      failed: first?.all_failed ?? 0,
+      running: first?.all_running ?? 0,
+      queued: first?.all_queued ?? 0,
+      retryWaiting: first?.all_retry_waiting ?? 0,
+      cancelled: first?.all_cancelled ?? 0,
+      interrupted: first?.all_interrupted ?? 0,
+    }
+    const completedRows = rows.filter((row) => row.filter === 'completed')
+    const failedRows = rows.filter((row) => row.filter === 'failed')
+
+    return {
+      groups: rows.map(toRequestGroupSummary),
+      counts,
+      progress,
+      nextCursor: {
+        completed: counts.completed > completedRows.length
+          ? completedRows.at(-1)?.sort_seq ?? null
+          : null,
+        failed: counts.failed > failedRows.length
+          ? failedRows.at(-1)?.sort_seq ?? null
+          : null,
+      },
+    }
+  }
+
+  listRequestGroupPage(
+    workspaceId: string | null,
+    filter: Exclude<RequestGroupFilter, 'active'>,
+    before: number,
+    limit = REQUEST_GROUP_PAGE_SIZE,
+  ): RequestGroupPageResponse {
+    const rows = this.db.prepare(`
+      ${requestGroupCte(workspaceId)}
+      SELECT * FROM classified
+      WHERE filter = @filter AND sort_seq < @before
+      ORDER BY sort_seq DESC
+      LIMIT @limit
+    `).all({
+      ...(workspaceId === null ? {} : { workspaceId }),
+      filter,
+      before,
+      limit: limit + 1,
+    }) as RequestGroupRow[]
+    const page = rows.slice(0, limit)
+    return {
+      groups: page.map(toRequestGroupSummary),
+      nextCursor: rows.length > limit ? page.at(-1)?.sort_seq ?? null : null,
+    }
+  }
+
+  listBatchJobs(batchId: string): GenerationJob[] {
+    const rows = this.db.prepare<[{ batchId: string }], JobRow>(`
+      SELECT * FROM jobs WHERE batch_id = @batchId ORDER BY batch_index ASC
+    `).all({ batchId })
+    const itemRows = this.db.prepare<[{ batchId: string }], ItemRow>(`
+      SELECT ji.*
+      FROM job_items ji
+      JOIN jobs j ON j.id = ji.job_id
+      WHERE j.batch_id = @batchId
+      ORDER BY ji.job_id, ji.item_index
+    `).all({ batchId })
+    const itemsByJob = new Map<string, ItemRow[]>()
+    for (const item of itemRows) {
+      const items = itemsByJob.get(item.job_id)
+      if (items) items.push(item)
+      else itemsByJob.set(item.job_id, [item])
+    }
+    const batchRow = this.db.prepare<[{ id: string }], BatchRow>(
+      'SELECT * FROM job_batches WHERE id = @id',
+    ).get({ id: batchId }) ?? null
+
+    return rows.map((row) => this.toJob(row, {
+      itemRows: itemsByJob.get(row.id) ?? [],
+      batchRow,
+    }))
   }
 
   getJobsByIds(ids: string[]): Record<string, GenerationJob | null> {
@@ -442,14 +1040,25 @@ export class JobRepository {
         SELECT ji.*, j.request_json, j.prepared_prompt
         FROM job_items ji
         JOIN jobs j ON j.id = ji.job_id
+        LEFT JOIN job_batches b ON b.id = j.batch_id
         WHERE j.cancel_requested = 0
           AND (
             ji.status = 'queued'
             OR (ji.status = 'retry_wait' AND ji.next_retry_at <= @now)
           )
+          AND (
+            j.batch_id IS NULL
+            OR COALESCE(b.dispatch_policy, 'global') = 'global'
+            OR j.batch_index = (
+              SELECT MIN(next_job.batch_index)
+              FROM jobs next_job
+              WHERE next_job.batch_id = j.batch_id
+                AND next_job.status IN ('queued', 'running', 'retry_wait')
+            )
+          )
         ORDER BY
           CASE WHEN ji.job_id = @lastJobId THEN 1 ELSE 0 END,
-          j.created_at ASC,
+          j.seq ASC,
           ji.item_index ASC
         LIMIT 1
       `).get({ now, lastJobId: lastJobId ?? '' })
@@ -482,17 +1091,25 @@ export class JobRepository {
 
   completeItem(itemId: string, image: GeneratedImage): void {
     const now = Date.now()
-    const row = this.db.prepare<[{ id: string }], Pick<ItemRow, 'job_id'>>(
-      'SELECT job_id FROM job_items WHERE id = @id',
-    ).get({ id: itemId })
+    const row = this.db.prepare<[{ id: string }], Pick<ItemRow, 'job_id'> & { request_json: string }>(`
+      SELECT ji.job_id, j.request_json
+      FROM job_items ji
+      JOIN jobs j ON j.id = ji.job_id
+      WHERE ji.id = @id
+    `).get({ id: itemId })
     if (!row) return
+    const request = parseRequest(row.request_json)
+    const promptIntegrity = request.promptMode === 'preserve'
+      ? classifyPromptIntegrity(request.approvedPrompt, image.revisedPrompt)
+      : null
 
     this.db.prepare(`
       UPDATE job_items
       SET status = 'completed', image_json = @imageJson, error = NULL, error_code = NULL,
-          retryable = 0, next_retry_at = NULL, completed_at = @now, updated_at = @now
+          prompt_integrity = @promptIntegrity, retryable = 0, next_retry_at = NULL,
+          completed_at = @now, updated_at = @now
       WHERE id = @itemId
-    `).run({ itemId, imageJson: JSON.stringify(image), now })
+    `).run({ itemId, imageJson: JSON.stringify(image), promptIntegrity, now })
     this.recalculateJob(row.job_id, now)
   }
 
@@ -542,6 +1159,15 @@ export class JobRepository {
       return true
     })
     return update()
+  }
+
+  cancelBatch(batchId: string): string[] {
+    const rows = this.db.prepare<[{ batchId: string }], Pick<JobRow, 'id'>>(`
+      SELECT id FROM jobs
+      WHERE batch_id = @batchId
+        AND status NOT IN ('completed', 'failed', 'cancelled', 'interrupted')
+    `).all({ batchId })
+    return rows.flatMap((row) => this.cancelJob(row.id) ? [row.id] : [])
   }
 
   markItemCancelled(itemId: string): void {
@@ -640,6 +1266,19 @@ export class JobRepository {
     return result.changes === 1
   }
 
+  deleteBatch(batchId: string): boolean {
+    const jobs = this.listBatchJobs(batchId)
+    if (jobs.length === 0 || jobs.some((job) => (
+      job.status === 'queued' || job.status === 'running' || job.status === 'retry_wait'
+    ))) return false
+
+    const remove = this.db.transaction(() => {
+      this.db.prepare('DELETE FROM jobs WHERE batch_id = @batchId').run({ batchId })
+      return this.db.prepare('DELETE FROM job_batches WHERE id = @batchId').run({ batchId })
+    })
+    return remove().changes === 1
+  }
+
   private recalculateJob(jobId: string, now: number): void {
     const rows = this.db.prepare<[{ jobId: string }], ItemRow>(`
       SELECT * FROM job_items WHERE job_id = @jobId ORDER BY item_index
@@ -685,8 +1324,11 @@ export class JobRepository {
     })
   }
 
-  private toJob(row: JobRow): GenerationJob {
-    const itemRows = this.db.prepare<[{ jobId: string }], ItemRow>(`
+  private toJob(
+    row: JobRow,
+    preloaded?: { itemRows: ItemRow[]; batchRow: BatchRow | null },
+  ): GenerationJob {
+    const itemRows = preloaded?.itemRows ?? this.db.prepare<[{ jobId: string }], ItemRow>(`
       SELECT * FROM job_items WHERE job_id = @jobId ORDER BY item_index
     `).all({ jobId: row.id })
     const request = parseRequest(row.request_json)
@@ -717,6 +1359,20 @@ export class JobRepository {
     })
     const images = items.flatMap((item) => item.image ? [item.image] : [])
     const nextRetryTimes = items.flatMap((item) => item.nextRetryAt === null ? [] : [item.nextRetryAt])
+    const batchRow = row.batch_id === null ? null : preloaded?.batchRow ?? (
+      this.db.prepare<[{ id: string }], BatchRow>(
+          'SELECT * FROM job_batches WHERE id = @id',
+        ).get({ id: row.batch_id }) ?? null
+    )
+    const batch: GenerationBatchRef | null = batchRow && row.batch_index !== null
+      ? {
+          id: batchRow.id,
+          seq: batchRow.seq,
+          index: row.batch_index,
+          runCount: batchRow.run_count,
+          dispatchPolicy: batchRow.dispatch_policy,
+        }
+      : null
 
     return {
       id: row.id,
@@ -736,6 +1392,21 @@ export class JobRepository {
       errorCode: row.error_code,
       cancelRequested: row.cancel_requested === 1,
       sourceJobId: row.source_job_id,
+      batch,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }
+  }
+
+  private toPromptRecipe(row: RecipeRow): PromptRecipe {
+    return {
+      id: row.id,
+      name: row.name,
+      prompt: row.prompt,
+      settings: recipeSettingsSchema.parse(JSON.parse(row.settings_json) as unknown),
+      source: row.source_json
+        ? recipeSourceSchema.parse(JSON.parse(row.source_json) as unknown)
+        : null,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     }

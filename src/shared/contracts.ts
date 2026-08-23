@@ -27,13 +27,19 @@ export type PromptMode = (typeof PROMPT_MODES)[number]
 export const MODERATION_LEVELS = ['provider_default', 'low', 'auto'] as const
 export type ModerationLevel = (typeof MODERATION_LEVELS)[number]
 
+export const BATCH_DISPATCH_POLICIES = ['global', 'run_by_run'] as const
+export type BatchDispatchPolicy = (typeof BATCH_DISPATCH_POLICIES)[number]
+
 export const DEFAULT_ORCHESTRATOR_MODEL = 'gpt-5.6-terra'
 export const DEFAULT_TEXT_MODEL = DEFAULT_ORCHESTRATOR_MODEL
 export const PIPELINE_VERSION = 'oauth-prompt-modes-v1'
 export const MAX_AUTO_RETRIES = 4
 export const MAX_IMAGES_PER_JOB = 8
+export const MAX_ORCHESTRATOR_INSTRUCTIONS_LENGTH = 8_000
+export const MIN_BATCH_RUNS = 2
+export const MAX_BATCH_RUNS = 50
 export const MIN_IMAGE_CONCURRENCY = 1
-export const MAX_IMAGE_CONCURRENCY = 48
+export const MAX_IMAGE_CONCURRENCY = 128
 export const DEFAULT_IMAGE_CONCURRENCY = 48
 
 export type SizeValidation = {
@@ -81,6 +87,11 @@ const sizeSchema = z.string().refine((value) => validateImageSize(value).error =
 const preservedPromptSchema = z.string().max(30_000).refine((value) => value.trim().length > 0, {
   message: 'Prompt cannot be blank',
 })
+const additionalOrchestratorInstructionsSchema = z.string()
+  .max(MAX_ORCHESTRATOR_INSTRUCTIONS_LENGTH)
+  .refine((value) => value.trim().length > 0, {
+    message: 'Additional orchestrator instructions cannot be blank',
+  })
 
 export const generateRequestSchema = z.object({
   prompt: preservedPromptSchema,
@@ -101,6 +112,7 @@ export const generateRequestSchema = z.object({
   useQualityGuide: z.boolean().default(false),
   useStyleGuide: z.boolean().default(false),
   useWebSearch: z.boolean().default(false),
+  additionalOrchestratorInstructions: additionalOrchestratorInstructionsSchema.nullable().optional(),
   pipelineVersion: z.literal(PIPELINE_VERSION).default(PIPELINE_VERSION),
 }).transform((request) => ({
   ...request,
@@ -150,6 +162,13 @@ export const generateRequestSchema = z.object({
       message: 'Web Search is only supported in Preserve and Adaptive modes',
     })
   }
+  if (request.promptMode !== 'preserve' && request.additionalOrchestratorInstructions) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['additionalOrchestratorInstructions'],
+      message: 'Additional orchestrator instructions are only supported in Preserve mode',
+    })
+  }
   if (request.format === 'png' && request.encodingQuality !== undefined) {
     ctx.addIssue({
       code: 'custom',
@@ -161,6 +180,15 @@ export const generateRequestSchema = z.object({
 
 export type GenerateRequest = z.input<typeof generateRequestSchema>
 export type NormalizedGenerateRequest = z.output<typeof generateRequestSchema>
+
+export const batchGenerateRequestSchema = z.object({
+  request: generateRequestSchema,
+  runs: z.number().int().min(MIN_BATCH_RUNS).max(MAX_BATCH_RUNS),
+  dispatchPolicy: z.enum(BATCH_DISPATCH_POLICIES).default('global'),
+})
+
+export type BatchGenerateRequest = z.input<typeof batchGenerateRequestSchema>
+export type NormalizedBatchGenerateRequest = z.output<typeof batchGenerateRequestSchema>
 
 export type PublicGenerateRequest = Omit<NormalizedGenerateRequest, 'references'> & {
   referenceCount: number
@@ -204,6 +232,47 @@ export type JobProgress = {
   interrupted: number
 }
 
+export type RequestGroupFilter = 'active' | 'completed' | 'failed'
+
+export type RequestGroupCounts = Record<RequestGroupFilter, number>
+
+export type RequestPromptIntegrity = {
+  applicable: boolean
+  completed: number
+  unchanged: number
+  revised: number
+  notReported: number
+}
+
+export type RequestGroupSummary = {
+  key: string
+  kind: 'job' | 'batch'
+  id: string
+  seq: number
+  runCount: number
+  dispatchPolicy: BatchDispatchPolicy | null
+  prompt: string
+  progress: JobProgress
+  filter: RequestGroupFilter
+  attempt: number
+  maxRetries: number
+  nextRetryAt: number | null
+  error: string | null
+  errorCode: string | null
+  cancelRequested: boolean
+  integrity: RequestPromptIntegrity
+  createdAt: number
+  updatedAt: number
+}
+
+export type GenerationBatchRef = {
+  id: string
+  seq: number
+  index: number
+  runCount: number
+  dispatchPolicy: BatchDispatchPolicy
+}
+
 export type GenerationJob = {
   id: string
   seq: number
@@ -222,6 +291,7 @@ export type GenerationJob = {
   errorCode: string | null
   cancelRequested: boolean
   sourceJobId: string | null
+  batch: GenerationBatchRef | null
   createdAt: number
   updatedAt: number
 }
@@ -229,6 +299,21 @@ export type GenerationJob = {
 export type JobsResponse = {
   jobs: GenerationJob[]
   byId: Record<string, GenerationJob | null>
+}
+
+export type RequestGroupsResponse = {
+  groups: RequestGroupSummary[]
+  counts: RequestGroupCounts
+  progress: JobProgress
+  nextCursor: {
+    completed: number | null
+    failed: number | null
+  }
+}
+
+export type RequestGroupPageResponse = {
+  groups: RequestGroupSummary[]
+  nextCursor: number | null
 }
 
 export type CapabilitiesResponse = {
@@ -281,6 +366,117 @@ export const serverSettingsSchema = z.object({
 
 export type ServerSettings = z.infer<typeof serverSettingsSchema>
 
+const libraryFilenameSchema = z.string()
+  .min(1)
+  .max(255)
+  .refine((value) => !value.includes('/') && !value.includes('\\') && value !== '.' && value !== '..', {
+    message: 'Filename must not contain a path',
+  })
+
+export const imageFavoriteInputSchema = z.object({
+  workspaceId: safeIdSchema.nullable().default(null),
+  filename: libraryFilenameSchema,
+  favorite: z.boolean(),
+})
+
+export type ImageFavoriteInput = z.infer<typeof imageFavoriteInputSchema>
+
+export type ImageFavorite = {
+  workspaceId: string | null
+  filename: string
+  favoritedAt: number
+}
+
+export const recipeSettingsSchema = z.object({
+  promptMode: z.enum(PROMPT_MODES),
+  orchestratorModel: z.string().trim().min(1).max(128),
+  quality: z.enum(['auto', 'low', 'medium', 'high']),
+  size: sizeSchema,
+  format: z.enum(IMAGE_FORMATS),
+  moderation: z.enum(MODERATION_LEVELS),
+  background: z.enum(['auto', 'opaque']),
+  encodingQuality: z.number().int().min(1).max(100).nullable(),
+  n: z.number().int().min(1).max(MAX_IMAGES_PER_JOB),
+  useQualityGuide: z.boolean(),
+  useStyleGuide: z.boolean(),
+  useWebSearch: z.boolean(),
+  additionalOrchestratorInstructions: additionalOrchestratorInstructionsSchema.nullable().optional(),
+  referenceCount: z.number().int().min(0).max(5),
+}).superRefine((settings, ctx) => {
+  if (settings.promptMode === 'direct' && settings.moderation !== 'provider_default') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['moderation'],
+      message: 'Direct mode uses provider-controlled moderation',
+    })
+  }
+  if (settings.promptMode !== 'direct' && settings.moderation === 'provider_default') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['moderation'],
+      message: 'Preserve and Adaptive modes require low or auto moderation',
+    })
+  }
+  if (settings.promptMode !== 'adaptive' && (settings.useQualityGuide || settings.useStyleGuide)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['useQualityGuide'],
+      message: 'Enhancement guides are only supported in Adaptive mode',
+    })
+  }
+  if (settings.promptMode === 'direct' && settings.useWebSearch) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['useWebSearch'],
+      message: 'Web Search is only supported in Preserve and Adaptive modes',
+    })
+  }
+  if (settings.promptMode !== 'preserve' && settings.additionalOrchestratorInstructions) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['additionalOrchestratorInstructions'],
+      message: 'Additional orchestrator instructions are only supported in Preserve mode',
+    })
+  }
+  if (settings.format === 'png' && settings.encodingQuality !== null) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['encodingQuality'],
+      message: 'Encoding quality is only supported for JPEG and WebP',
+    })
+  }
+})
+
+export type RecipeSettings = z.infer<typeof recipeSettingsSchema>
+
+export const recipeSourceSchema = z.object({
+  workspaceId: safeIdSchema.nullable(),
+  filename: libraryFilenameSchema,
+  promptSource: z.enum(['original', 'revised']),
+})
+
+export type RecipeSource = z.infer<typeof recipeSourceSchema>
+
+export const createPromptRecipeSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  prompt: preservedPromptSchema,
+  settings: recipeSettingsSchema,
+  source: recipeSourceSchema.nullable().default(null),
+})
+
+export type CreatePromptRecipe = z.input<typeof createPromptRecipeSchema>
+export type NormalizedCreatePromptRecipe = z.output<typeof createPromptRecipeSchema>
+
+export type PromptRecipe = {
+  id: string
+  name: string
+  prompt: string
+  settings: RecipeSettings
+  source: RecipeSource | null
+  createdAt: number
+  updatedAt: number
+}
+
 export type HealthResponse = {
   ok: boolean
   server: 'ready'
@@ -316,5 +512,6 @@ export type ErrorResponse = {
     useQualityGuide: boolean
     useStyleGuide: boolean
     useWebSearch: boolean
+    additionalOrchestratorInstructions?: string | null
   }
 }

@@ -1,28 +1,46 @@
 import type {
+  BatchGenerateRequest,
   CapabilitiesResponse,
+  CreatePromptRecipe,
   ErrorResponse,
   GenerateRequest,
   GeneratedImage,
   GenerationJob,
   HealthResponse,
+  ImageFavorite,
   ImageFormat,
   JobsResponse,
+  PromptRecipe,
   PromptMode,
+  RequestGroupPageResponse,
+  RequestGroupsResponse,
   ServerSettings,
 } from '../shared/contracts.ts'
 
 export type {
+  BatchDispatchPolicy,
+  BatchGenerateRequest,
   CapabilitiesResponse,
+  CreatePromptRecipe,
   GenerateRequest,
   GeneratedImage,
   GenerationJob,
   HealthResponse,
+  ImageFavorite,
   JobsResponse,
+  PromptRecipe,
+  RequestGroupPageResponse,
+  RequestGroupsResponse,
   ServerSettings,
 } from '../shared/contracts.ts'
 
 export type SubmitResponse = {
   jobId: string
+}
+
+export type BatchSubmitResponse = {
+  batchId: string
+  jobIds: string[]
 }
 
 export type LegacyJobPayload = {
@@ -110,6 +128,19 @@ export function apiSubmitGenerate(
   })
 }
 
+/** Atomically submit repeated runs while the server controls dispatch. */
+export function apiSubmitBatch(
+  request: BatchGenerateRequest,
+  signal?: AbortSignal,
+): Promise<BatchSubmitResponse> {
+  return requestJson('/api/generate-batch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+    signal,
+  })
+}
+
 /** Load all jobs for one workspace, including active jobs after a reload. */
 export function apiLoadJobs(workspaceId: string | null): Promise<JobsResponse> {
   const query = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ''
@@ -122,8 +153,35 @@ export function apiPollJobs(ids: string[]): Promise<JobsResponse> {
   return requestJson(`/api/jobs?ids=${query}`)
 }
 
+export function apiLoadRequestGroups(workspaceId: string | null): Promise<RequestGroupsResponse> {
+  const query = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ''
+  return requestJson(`/api/request-groups${query}`)
+}
+
+export function apiLoadRequestGroupPage(
+  workspaceId: string | null,
+  filter: 'completed' | 'failed',
+  before: number,
+): Promise<RequestGroupPageResponse> {
+  const query = new URLSearchParams({ filter, before: String(before) })
+  if (workspaceId) query.set('workspaceId', workspaceId)
+  return requestJson(`/api/request-groups/page?${query.toString()}`)
+}
+
+export function apiLoadJob(id: string): Promise<{ job: GenerationJob }> {
+  return requestJson(`/api/jobs/${encodeURIComponent(id)}`)
+}
+
+export function apiLoadBatch(id: string): Promise<{ jobs: GenerationJob[] }> {
+  return requestJson(`/api/batches/${encodeURIComponent(id)}`)
+}
+
 export function apiCancelJob(id: string): Promise<{ job: GenerationJob }> {
   return requestJson(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' })
+}
+
+export function apiCancelBatch(id: string): Promise<{ jobs: GenerationJob[] }> {
+  return requestJson(`/api/batches/${encodeURIComponent(id)}/cancel`, { method: 'POST' })
 }
 
 export function apiRetryJob(
@@ -139,6 +197,10 @@ export function apiRetryJob(
 
 export function apiDeleteJob(id: string): Promise<{ ok: true }> {
   return requestJson(`/api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function apiDeleteBatch(id: string): Promise<{ ok: true }> {
+  return requestJson(`/api/batches/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
 export function apiLoadCapabilities(): Promise<CapabilitiesResponse> {
@@ -227,6 +289,7 @@ export type HistoryEntry = {
     moderation: string
     referenceCount: number
     useWebSearch?: boolean
+    additionalOrchestratorInstructions?: string | null
   }
   providerOutput?: {
     transport: 'oauth_responses_image_generation' | 'oauth_images_generation' | 'oauth_images_edit'
@@ -250,6 +313,48 @@ export type HistoryEntry = {
     format: ImageFormat
     encodingQuality: number | null
   }
+}
+
+export type FavoriteImage = ImageFavorite & {
+  entry: HistoryEntry
+}
+
+/** Load valid favorited images across every workspace. */
+export async function apiLoadFavorites(): Promise<FavoriteImage[]> {
+  const data = await requestJson<{ favorites: FavoriteImage[] }>('/api/favorites')
+  return data.favorites
+}
+
+/** Set the mutable favorite state for one stored image. */
+export function apiSetImageFavorite(
+  workspaceId: string | null,
+  filename: string,
+  favorite: boolean,
+): Promise<{ favorite: ImageFavorite | null }> {
+  return requestJson('/api/favorites', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workspaceId, filename, favorite }),
+  })
+}
+
+export async function apiLoadPromptRecipes(): Promise<PromptRecipe[]> {
+  const data = await requestJson<{ recipes: PromptRecipe[] }>('/api/recipes')
+  return data.recipes
+}
+
+export function apiCreatePromptRecipe(
+  recipe: CreatePromptRecipe,
+): Promise<{ recipe: PromptRecipe }> {
+  return requestJson('/api/recipes', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(recipe),
+  })
+}
+
+export function apiDeletePromptRecipe(id: string): Promise<{ ok: true }> {
+  return requestJson(`/api/recipes/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
 /** Open the generated image in the OS file manager. */

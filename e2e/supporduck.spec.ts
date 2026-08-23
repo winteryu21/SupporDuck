@@ -1,4 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
+import type { GenerationJob } from '../src/shared/contracts.ts'
+import { aggregateJobProgress, groupGenerationJobs } from '../src/shared/job-groups.ts'
+import { summarizePromptIntegrity } from '../src/shared/prompt-integrity.ts'
 
 const transparentPng = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -80,14 +83,20 @@ const imageMetadata = {
   },
 }
 
+const runningPrompt = [
+  'A precise studio photograph with neutral lighting and carefully staged materials.',
+  'Keep the subject centered while preserving generous negative space around the composition.',
+  'Use restrained colors, realistic textures, and clean editorial art direction.',
+].join('\n')
+
 const runningJob = {
   id: 'job_e2e_running',
   seq: 1,
   workspaceId: null,
-  prompt: 'A precise studio photograph',
+  prompt: runningPrompt,
   request: {
-    prompt: 'A precise studio photograph',
-    approvedPrompt: 'A precise studio photograph',
+    prompt: runningPrompt,
+    approvedPrompt: runningPrompt,
     enhancedPrompt: null,
     promptMode: 'adaptive',
     quality: 'high',
@@ -96,7 +105,7 @@ const runningJob = {
     moderation: 'low',
     orchestratorModel: 'gpt-5.6-terra',
     background: 'auto',
-    n: 3,
+    n: 8,
     workspaceId: null,
     useQualityGuide: false,
     useStyleGuide: false,
@@ -107,11 +116,11 @@ const runningJob = {
   status: 'running',
   outcome: null,
   progress: {
-    total: 3,
+    total: 8,
     succeeded: 1,
     failed: 0,
-    running: 1,
-    queued: 1,
+    running: 3,
+    queued: 4,
     retryWaiting: 0,
     cancelled: 0,
     interrupted: 0,
@@ -131,34 +140,40 @@ const runningJob = {
       startedAt: Date.now() - 5_000,
       completedAt: Date.now() - 1_000,
     },
-    {
-      id: 'job_e2e_running_item_1',
-      index: 1,
-      status: 'running',
-      attempt: 1,
-      maxRetries: 4,
-      nextRetryAt: null,
-      error: null,
-      errorCode: null,
-      retryable: false,
-      image: null,
-      startedAt: Date.now() - 2_000,
-      completedAt: null,
-    },
-    {
-      id: 'job_e2e_running_item_2',
-      index: 2,
-      status: 'queued',
-      attempt: 0,
-      maxRetries: 4,
-      nextRetryAt: null,
-      error: null,
-      errorCode: null,
-      retryable: false,
-      image: null,
-      startedAt: null,
-      completedAt: null,
-    },
+    ...Array.from({ length: 3 }, (_, offset) => {
+      const index = offset + 1
+      return {
+        id: `job_e2e_running_item_${index}`,
+        index,
+        status: 'running',
+        attempt: 1,
+        maxRetries: 4,
+        nextRetryAt: null,
+        error: null,
+        errorCode: null,
+        retryable: false,
+        image: null,
+        startedAt: Date.now() - 2_000,
+        completedAt: null,
+      }
+    }),
+    ...Array.from({ length: 4 }, (_, offset) => {
+      const index = offset + 4
+      return {
+        id: `job_e2e_running_item_${index}`,
+        index,
+        status: 'queued',
+        attempt: 0,
+        maxRetries: 4,
+        nextRetryAt: null,
+        error: null,
+        errorCode: null,
+        retryable: false,
+        image: null,
+        startedAt: null,
+        completedAt: null,
+      }
+    }),
   ],
   images: [image],
   attempt: 1,
@@ -172,12 +187,58 @@ const runningJob = {
   updatedAt: Date.now(),
 }
 
+function requestOverview(rawJobs: Array<{ id: string } & Record<string, unknown>>) {
+  const jobs = rawJobs as GenerationJob[]
+  const groups = groupGenerationJobs(jobs).map((group) => {
+    const first = group.jobs[0]
+    return {
+      key: group.key,
+      kind: group.kind,
+      id: group.batch?.id ?? first.id,
+      seq: group.batch?.seq ?? first.seq,
+      runCount: group.batch?.runCount ?? 1,
+      dispatchPolicy: group.batch?.dispatchPolicy ?? null,
+      prompt: group.prompt,
+      progress: group.progress,
+      filter: group.filter,
+      attempt: Math.max(...group.jobs.map((job) => job.attempt)),
+      maxRetries: Math.max(...group.jobs.map((job) => job.maxRetries)),
+      nextRetryAt: group.jobs.flatMap((job) => job.nextRetryAt === null ? [] : [job.nextRetryAt])
+        .sort((left, right) => left - right)[0] ?? null,
+      error: group.jobs.find((job) => job.error)?.error ?? null,
+      errorCode: group.jobs.find((job) => job.errorCode)?.errorCode ?? null,
+      cancelRequested: group.jobs
+        .filter((job) => ['queued', 'running', 'retry_wait'].includes(job.status))
+        .every((job) => job.cancelRequested),
+      integrity: summarizePromptIntegrity(group.jobs),
+      createdAt: group.createdAt,
+      updatedAt: Math.max(...group.jobs.map((job) => job.updatedAt)),
+    }
+  })
+  return {
+    groups,
+    counts: {
+      active: groups.filter((group) => group.filter === 'active').length,
+      completed: groups.filter((group) => group.filter === 'completed').length,
+      failed: groups.filter((group) => group.filter === 'failed').length,
+    },
+    progress: aggregateJobProgress(jobs),
+    nextCursor: { completed: null, failed: null },
+  }
+}
+
 type MockRuntimeOptions = {
   onGenerate?: (body: Record<string, unknown>) => void
+  onBatchGenerate?: (body: Record<string, unknown>) => void
   onSettings?: (body: Record<string, unknown>) => void
+  jobs?: () => Array<{ id: string } & Record<string, unknown>>
+  history?: Array<Record<string, unknown>>
 }
 
 async function mockRuntime(page: Page, options: MockRuntimeOptions = {}): Promise<void> {
+  const history = options.history ?? []
+  let favorites: Array<Record<string, unknown>> = []
+  let recipes: Array<Record<string, unknown>> = []
   await page.route('**/api/health', (route) => route.fulfill({
     contentType: 'application/json',
     body: JSON.stringify({
@@ -215,10 +276,45 @@ async function mockRuntime(page: Page, options: MockRuntimeOptions = {}): Promis
       },
     }),
   }))
-  await page.route('**/api/jobs*', (route) => route.fulfill({
-    contentType: 'application/json',
-    body: JSON.stringify({ jobs: [runningJob], byId: { [runningJob.id]: runningJob } }),
-  }))
+  await page.route('**/api/jobs**', (route) => {
+    const jobs = options.jobs?.() ?? [runningJob]
+    const url = new URL(route.request().url())
+    const jobId = /^\/api\/jobs\/([^/]+)$/.exec(url.pathname)?.[1]
+    if (jobId) {
+      return route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({ job: jobs.find((job) => job.id === jobId) ?? jobs[0] }),
+      })
+    }
+    return route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({ jobs, byId: Object.fromEntries(jobs.map((job) => [job.id, job])) }),
+    })
+  })
+  await page.route('**/api/request-groups*', (route) => {
+    const jobs = options.jobs?.() ?? [runningJob]
+    const url = new URL(route.request().url())
+    if (url.pathname.endsWith('/page')) {
+      return route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({ groups: [], nextCursor: null }),
+      })
+    }
+    return route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify(requestOverview(jobs)),
+    })
+  })
+  await page.route('**/api/batches/*', (route) => {
+    const jobs = options.jobs?.() ?? [runningJob]
+    const batchId = new URL(route.request().url()).pathname.split('/').pop()
+    return route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({ jobs: jobs.filter((job) => (
+        (job.batch as { id?: string } | undefined)?.id === batchId
+      )) }),
+    })
+  })
   let maxConcurrent = 48
   await page.route('**/api/settings', async (route) => {
     if (route.request().method() === 'PATCH') {
@@ -239,9 +335,86 @@ async function mockRuntime(page: Page, options: MockRuntimeOptions = {}): Promis
       body: JSON.stringify({ jobId: 'job_e2e_new' }),
     })
   })
+  await page.route('**/api/generate-batch', async (route) => {
+    options.onBatchGenerate?.(route.request().postDataJSON() as Record<string, unknown>)
+    await route.fulfill({
+      status: 202,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        batchId: 'batch_e2e',
+        jobIds: ['batch_e2e_run_1', 'batch_e2e_run_2', 'batch_e2e_run_3'],
+      }),
+    })
+  })
+  await page.route('**/api/favorites', async (route) => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON() as {
+        workspaceId: string | null
+        filename: string
+        favorite: boolean
+      }
+      const key = `${body.workspaceId ?? ''}:${body.filename}`
+      favorites = favorites.filter((favorite) => (
+        `${favorite.workspaceId ?? ''}:${favorite.filename}` !== key
+      ))
+      if (body.favorite) {
+        const entry = history.find((candidate) => candidate.filename === body.filename)
+        if (entry) {
+          favorites.unshift({
+            workspaceId: body.workspaceId,
+            filename: body.filename,
+            favoritedAt: Date.now(),
+            entry: { ...entry, workspaceId: body.workspaceId },
+          })
+        }
+      }
+      return route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({
+          favorite: body.favorite
+            ? { workspaceId: body.workspaceId, filename: body.filename, favoritedAt: Date.now() }
+            : null,
+        }),
+      })
+    }
+    return route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({ favorites }),
+    })
+  })
+  await page.route('**/api/recipes*', async (route) => {
+    const url = new URL(route.request().url())
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON() as Record<string, unknown>
+      const recipe = {
+        ...body,
+        id: `recipe_e2e_${recipes.length + 1}`,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      }
+      recipes.unshift(recipe)
+      return route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify({ recipe }),
+      })
+    }
+    if (route.request().method() === 'DELETE') {
+      const id = url.pathname.split('/').pop()
+      recipes = recipes.filter((recipe) => recipe.id !== id)
+      return route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({ ok: true }),
+      })
+    }
+    return route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({ recipes }),
+    })
+  })
   await page.route('**/api/history*', (route) => route.fulfill({
     contentType: 'application/json',
-    body: JSON.stringify({ entries: [] }),
+    body: JSON.stringify({ entries: history }),
   }))
   await page.route('**/images/**', (route) => {
     const url = new URL(route.request().url())
@@ -261,10 +434,26 @@ test('shows server-owned item progress without viewport overflow', async ({ page
   await mockRuntime(page)
   await page.goto('/')
 
-  await expect(page.getByText('Generating 1/3', { exact: true })).toBeVisible()
-  await page.getByText('A precise studio photograph', { exact: true }).click()
+  await expect(page.getByText('3 generating · 1 done · 4 waiting', { exact: true })).toBeVisible()
+  await page.getByText('A precise studio photograph with neutr...', { exact: true }).click()
   await expect(page.getByText('Request #1', { exact: true })).toBeVisible()
+  await expect(page.getByText('3 running · 1 complete · 4 queued', { exact: true })).toBeVisible()
   await expect(page.getByText('Size mismatch', { exact: true })).toBeVisible()
+
+  const progressItems = page.getByRole('list', { name: 'Image progress' }).getByRole('listitem')
+  await expect(progressItems).toHaveCount(8)
+  await expect(page.getByRole('listitem', { name: 'Image 1: Completed' })).toBeVisible()
+  await expect(page.getByRole('listitem', { name: 'Image 2: Generating' })).toBeVisible()
+  await expect(page.getByRole('listitem', { name: 'Image 5: Queued' })).toBeVisible()
+
+  const promptPreview = page.getByTitle('View full prompt and request details')
+  const promptBox = await promptPreview.boundingBox()
+  expect(promptBox?.height ?? Infinity).toBeLessThan(44)
+
+  const completedItem = page.getByRole('button', { name: 'Image 1, completed' })
+  const itemBox = await completedItem.boundingBox()
+  expect(itemBox).not.toBeNull()
+  expect(Math.abs((itemBox?.width ?? 0) / (itemBox?.height ?? 1) - (1024 / 1232))).toBeLessThan(0.02)
 
   const layout = await page.evaluate(() => {
     const root = document.documentElement
@@ -285,7 +474,17 @@ test('shows server-owned item progress without viewport overflow', async ({ page
 
   await page.screenshot({ path: testInfo.outputPath('job-progress.png'), fullPage: true })
 
-  await page.getByRole('button', { name: 'Image 1, completed' }).click()
+  await page.getByRole('button', { name: 'Request information' }).click()
+  const requestInfo = page.getByRole('dialog', { name: 'Request information' })
+  await expect(requestInfo).toBeVisible()
+  await expect(requestInfo.getByText(runningPrompt, { exact: true })).toBeVisible()
+  await expect(requestInfo.getByText('Requested size').locator('..')).toContainText('1024×1232')
+  await expect(requestInfo.getByText('Progress').locator('..')).toContainText('3 running · 1 complete · 4 queued')
+  await page.screenshot({ path: testInfo.outputPath('request-info.png'), fullPage: true })
+  await requestInfo.getByRole('button', { name: 'Close' }).click()
+  await expect(requestInfo).toHaveCount(0)
+
+  await completedItem.click()
   await page.getByRole('button', { name: 'Image information' }).click()
   await expect(page.getByText('Original', { exact: true })).toBeVisible()
   await expect(page.getByText('Approved', { exact: true })).toBeVisible()
@@ -301,6 +500,106 @@ test('shows server-owned item progress without viewport overflow', async ({ page
     'https://example.com/reference',
   )
   await page.screenshot({ path: testInfo.outputPath('image-provenance.png'), fullPage: true })
+})
+
+test('marks request activity in tabs that are not being viewed', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop-1280x720', 'One viewport covers tab activity')
+
+  const secondRunningJob = {
+    ...runningJob,
+    id: 'job_e2e_second',
+    seq: 2,
+    prompt: 'A second request that will fail',
+    items: runningJob.items.map((item) => ({
+      ...item,
+      id: item.id.replace('job_e2e_running', 'job_e2e_second'),
+    })),
+  }
+  const completedJob = {
+    ...runningJob,
+    status: 'completed',
+    outcome: 'full',
+    progress: {
+      total: 8,
+      succeeded: 8,
+      failed: 0,
+      running: 0,
+      queued: 0,
+      retryWaiting: 0,
+      cancelled: 0,
+      interrupted: 0,
+    },
+  }
+  const failedJob = {
+    ...secondRunningJob,
+    status: 'failed',
+    progress: {
+      total: 8,
+      succeeded: 0,
+      failed: 8,
+      running: 0,
+      queued: 0,
+      retryWaiting: 0,
+      cancelled: 0,
+      interrupted: 0,
+    },
+    error: 'OpenAI returned no generated image.',
+    errorCode: 'EMPTY_IMAGE_RESULT',
+  }
+  let jobs: Array<{ id: string } & Record<string, unknown>> = [runningJob, secondRunningJob]
+
+  await mockRuntime(page, { jobs: () => jobs })
+  await page.goto('/')
+
+  const completedTab = page.getByRole('tab').filter({ hasText: 'Completed' })
+  const failedTab = page.getByRole('tab').filter({ hasText: 'Failed' })
+  await expect(completedTab).toHaveAttribute('data-has-new', 'false')
+  await expect(failedTab).toHaveAttribute('data-has-new', 'false')
+
+  jobs = [completedJob, secondRunningJob]
+  await expect(completedTab).toHaveAttribute('data-has-new', 'true')
+  await expect(completedTab).toHaveAttribute('aria-label', 'Completed, 1 request, new activity')
+  await page.screenshot({ path: testInfo.outputPath('completed-tab-activity.png'), fullPage: true })
+
+  await completedTab.click()
+  await expect(completedTab).toHaveAttribute('data-has-new', 'false')
+
+  jobs = [completedJob, failedJob]
+  await expect(failedTab).toHaveAttribute('data-has-new', 'true')
+  await expect(failedTab).toHaveAttribute('aria-label', 'Failed, 1 request, new activity')
+  await page.screenshot({ path: testInfo.outputPath('failed-tab-activity.png'), fullPage: true })
+})
+
+test('shows partial batch success rate under Completed', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop-1280x720', 'One viewport covers terminal metrics')
+  const batch = { id: 'batch_partial', seq: 8, runCount: 2, dispatchPolicy: 'global' as const }
+  const partialJobs = [0, 1].map((index) => ({
+    ...runningJob,
+    id: `batch_partial_run_${index}`,
+    seq: 10 + index,
+    batch: { ...batch, index },
+    status: 'completed',
+    outcome: 'partial',
+    progress: {
+      total: 10,
+      succeeded: 7,
+      failed: 3,
+      running: 0,
+      queued: 0,
+      retryWaiting: 0,
+      cancelled: 0,
+      interrupted: 0,
+    },
+    error: 'Some images were not generated.',
+    errorCode: 'EMPTY_IMAGE_RESULT',
+  }))
+  await mockRuntime(page, { jobs: () => partialJobs })
+  await page.goto('/')
+
+  const completedTab = page.getByRole('tab', { name: 'Completed, 1 request' })
+  await expect(completedTab).toBeVisible()
+  await completedTab.click()
+  await expect(page.getByText('Partial 14/20 · 70%', { exact: true })).toBeVisible()
 })
 
 test('persists the functional theme toggle', async ({ page }, testInfo) => {
@@ -332,6 +631,224 @@ test('queues an exact Preserve prompt', async ({ page }, testInfo) => {
     moderation: 'low',
     useWebSearch: false,
   })
+})
+
+test('queues repeated runs as one grouped batch', async ({ page }, testInfo) => {
+  let submitted: Record<string, unknown> | null = null
+  let jobs: Array<{ id: string } & Record<string, unknown>> = []
+  const prompt = 'A consistent product study for a grouped batch'
+
+  await mockRuntime(page, {
+    jobs: () => jobs,
+    onBatchGenerate: (body) => {
+      submitted = body
+      const batch = {
+        id: 'batch_e2e',
+        seq: 7,
+        runCount: 3,
+        dispatchPolicy: 'run_by_run',
+      }
+      const request = {
+        ...runningJob.request,
+        prompt,
+        approvedPrompt: prompt,
+        promptMode: 'preserve',
+        n: 8,
+      }
+      const completedItems = Array.from({ length: 8 }, (_, index) => ({
+        ...runningJob.items[0],
+        id: `batch_e2e_run_1_item_${index}`,
+        index,
+        image: { ...image, filename: `batch-complete-${index + 1}.png` },
+        completedAt: Date.now() - (index === 4 ? 5_000 : 1_000),
+      }))
+      const runningItems = runningJob.items.map((item) => ({
+        ...item,
+        id: item.id.replace('job_e2e_running', 'batch_e2e_run_2'),
+      }))
+      const failedItems = Array.from({ length: 8 }, (_, index) => ({
+        ...runningJob.items[7],
+        id: `batch_e2e_run_3_item_${index}`,
+        index,
+        status: 'failed',
+        attempt: 1,
+        error: 'OpenAI returned no generated image.',
+        errorCode: 'EMPTY_IMAGE_RESULT',
+        completedAt: Date.now(),
+      }))
+      jobs = [{
+        ...runningJob,
+        id: 'batch_e2e_run_1',
+        seq: 20,
+        prompt,
+        request,
+        batch: { ...batch, index: 0 },
+        status: 'completed',
+        outcome: 'full',
+        progress: {
+          total: 8,
+          succeeded: 8,
+          failed: 0,
+          running: 0,
+          queued: 0,
+          retryWaiting: 0,
+          cancelled: 0,
+          interrupted: 0,
+        },
+        items: completedItems,
+        images: completedItems.map((item) => item.image),
+      }, {
+        ...runningJob,
+        id: 'batch_e2e_run_2',
+        seq: 21,
+        prompt,
+        request,
+        batch: { ...batch, index: 1 },
+        items: runningItems,
+      }, {
+        ...runningJob,
+        id: 'batch_e2e_run_3',
+        seq: 22,
+        prompt,
+        request,
+        batch: { ...batch, index: 2 },
+        status: 'failed',
+        progress: {
+          total: 8,
+          succeeded: 0,
+          failed: 8,
+          running: 0,
+          queued: 0,
+          retryWaiting: 0,
+          cancelled: 0,
+          interrupted: 0,
+        },
+        items: failedItems,
+        images: [],
+        error: 'OpenAI returned no generated image.',
+        errorCode: 'EMPTY_IMAGE_RESULT',
+      }]
+    },
+  })
+  await page.goto('/')
+
+  await page.getByRole('button', { name: /Parameters/ }).click()
+  const increaseCount = page.getByRole('button', { name: 'Increase image count' })
+  for (let count = 1; count < 8; count++) await increaseCount.click()
+  await page.getByPlaceholder('Describe the image you want to generate...').fill(prompt)
+  await page.getByRole('button', { name: 'Batch…', exact: true }).click()
+  const batchDialog = page.getByRole('dialog', { name: 'Batch generation' })
+  await expect(batchDialog).toBeVisible()
+  await page.getByRole('button', { name: 'Batch…', exact: true }).click()
+  await expect(batchDialog).toBeHidden()
+  await page.getByRole('button', { name: 'Batch…', exact: true }).click()
+  await expect(batchDialog).toBeVisible()
+  await batchDialog.getByRole('spinbutton', { name: 'Runs' }).fill('3')
+  await batchDialog.getByRole('button', { name: 'Run by run' }).click()
+  await batchDialog.getByRole('button', { name: 'Queue 3 runs' }).click()
+
+  await expect.poll(() => submitted).not.toBeNull()
+  expect(submitted).toMatchObject({
+    runs: 3,
+    dispatchPolicy: 'run_by_run',
+    request: {
+      prompt,
+      approvedPrompt: prompt,
+      n: 8,
+    },
+  })
+  await expect(page.getByText('B#7', { exact: true })).toBeVisible()
+  await expect(page.getByText(/3 runs · 3 generating · 9 done · 8 failed · 4 waiting/)).toBeVisible()
+  await page.getByText('B#7', { exact: true }).click()
+  await expect(page.getByText('Batch #7', { exact: true })).toBeVisible()
+  await expect(page.getByText('All runs', { exact: true })).toBeVisible()
+  const runs = page.getByRole('list', { name: 'Batch runs' }).getByRole('listitem')
+  await expect(runs).toHaveCount(3)
+  await expect(page.getByRole('listitem', { name: 'Run 1, Completed, 8 of 8 complete' })).toBeVisible()
+  await expect(page.getByRole('listitem', { name: 'Run 2, Generating, 1 of 8 complete' })).toBeVisible()
+  await expect(page.getByRole('listitem', { name: 'Run 3, Failed, 0 of 8 complete' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Cancel run 2' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Retry failed images in run 3' })).toBeVisible()
+  await expect(page.getByText('OpenAI revised 9/9', { exact: true })).toBeVisible()
+
+  await page.getByRole('button', {
+    name: 'Compare revised prompt for run 1 image 1',
+    exact: true,
+  }).click()
+  const comparison = page.getByRole('dialog', { name: 'Prompt comparison · Run 1 · Image 1' })
+  await expect(comparison).toBeVisible()
+  await comparison.getByRole('button', { name: 'Close', exact: true }).click()
+
+  await page.getByRole('button', { name: 'Open run 2', exact: true }).click()
+  const runSelect = page.getByLabel('Run', { exact: true })
+  await expect(runSelect).toHaveValue('batch_e2e_run_2')
+  await runSelect.selectOption('__all__')
+  await expect(page.getByText('All runs', { exact: true })).toBeVisible()
+  const horizontalOverflow = await page.evaluate(() => (
+    document.documentElement.scrollWidth - document.documentElement.clientWidth
+  ))
+  expect(horizontalOverflow).toBeLessThanOrEqual(1)
+  await page.screenshot({ path: testInfo.outputPath('batch-request.png'), fullPage: true })
+
+  await page.getByRole('button', { name: 'Open first completed image in Library' }).click()
+  await expect(page.locator('img[src*="/images/"][src*="batch-complete-5.png"]')).toBeVisible()
+})
+
+test('makes Preserve prompt revisions visible and comparable', async ({ page }, testInfo) => {
+  const preserveJob = {
+    ...runningJob,
+    request: {
+      ...runningJob.request,
+      promptMode: 'preserve',
+    },
+  }
+  await mockRuntime(page, { jobs: () => [preserveJob] })
+  await page.goto('/')
+
+  await page.getByText('A precise studio photograph with neutr...', { exact: true }).click()
+  const revisionSummary = page.getByText('OpenAI revised 1/1', { exact: true })
+  await expect(revisionSummary).toBeVisible()
+  await revisionSummary.click()
+
+  const dialog = page.getByRole('dialog', { name: 'Prompt comparison · Image 1' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByText(runningPrompt, { exact: true })).toBeVisible()
+  await expect(dialog.locator('section').nth(1).getByText(image.revisedPrompt, { exact: true }).first()).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('prompt-comparison.png'), fullPage: true })
+})
+
+test('announces a newly revised Preserve request only once', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop-1280x720', 'One viewport covers live announcement timing')
+  const preserveJob = {
+    ...runningJob,
+    request: {
+      ...runningJob.request,
+      promptMode: 'preserve',
+    },
+  }
+  const pendingJob = {
+    ...preserveJob,
+    progress: {
+      ...preserveJob.progress,
+      succeeded: 0,
+      running: 4,
+    },
+    items: preserveJob.items.map((item, index) => index === 0
+      ? { ...item, status: 'running', image: null, completedAt: null }
+      : item),
+    images: [],
+  }
+  let jobs: Array<{ id: string } & Record<string, unknown>> = [pendingJob]
+  await mockRuntime(page, { jobs: () => jobs })
+  await page.goto('/')
+
+  const announcement = page.getByText('OpenAI revised a Preserve prompt in Request #1', { exact: true })
+  await expect(page.getByText('4 generating · 4 waiting', { exact: true })).toBeVisible()
+  await expect(announcement).toHaveCount(0)
+  jobs = [preserveJob]
+  await expect(announcement).toBeVisible()
+  await expect(page.getByText('Revised by OpenAI · 1', { exact: true })).toBeVisible()
+  await expect(announcement).toBeHidden({ timeout: 6_000 })
 })
 
 test('offers Web Search only in Responses modes and queues the choice', async ({ page }, testInfo) => {
@@ -432,4 +949,50 @@ test('updates the server-owned parallel image limit', async ({ page }, testInfo)
 
   await expect.poll(() => updated).toEqual({ maxConcurrent: 12 })
   await expect(input).toHaveValue('12')
+})
+
+test('favorites images and restores saved prompt recipes', async ({ page }, testInfo) => {
+  await mockRuntime(page, {
+    jobs: () => [],
+    history: [{ ...imageMetadata, workspaceId: null }],
+  })
+  await page.goto('/')
+
+  const composer = page.getByPlaceholder('Describe the image you want to generate...')
+  await composer.fill('Reusable exact prompt')
+  await page.getByRole('button', { name: 'Save prompt and settings as recipe' }).click()
+  const saveDialog = page.getByRole('dialog', { name: 'Save as recipe' })
+  await saveDialog.getByLabel('Name').fill('Reusable studio setup')
+  await saveDialog.getByRole('button', { name: 'Save recipe', exact: true }).click()
+  await expect(page.getByText('Saved “Reusable studio setup” to Recipes')).toBeVisible()
+
+  await page.getByRole('button', { name: 'Open Library' }).click()
+  const library = page.getByRole('dialog', { name: 'Library' })
+  await expect(library).toBeVisible()
+  await library.getByRole('button', { name: 'Add to Favorites' }).click()
+  await library.getByRole('tab', { name: /Favorites/ }).click()
+  await expect(library.getByRole('button', { name: 'Remove from Favorites' })).toBeVisible()
+
+  await library.getByRole('tab', { name: /All/ }).click()
+  await page.screenshot({ path: testInfo.outputPath('library-images.png'), fullPage: true })
+  await library.getByRole('button', { name: /View Original prompt from sidecar/ }).click()
+  await page.getByRole('button', { name: 'Save as recipe', exact: true }).click()
+  const imageRecipeDialog = page.getByRole('dialog', { name: 'Save as recipe' })
+  await expect(imageRecipeDialog.getByRole('button', { name: 'Revised by OpenAI' })).toBeVisible()
+  await imageRecipeDialog.getByRole('button', { name: 'Cancel' }).click()
+
+  await composer.fill('Unsaved replacement draft')
+  await page.getByRole('button', { name: 'Open Library' }).click()
+  await page.getByRole('dialog', { name: 'Library' }).getByRole('tab', { name: /Recipes/ }).click()
+  await page.getByRole('button', { name: 'Load setup' }).click()
+  const replaceDialog = page.getByRole('alertdialog', { name: 'Replace current draft?' })
+  await expect(replaceDialog).toBeVisible()
+  await replaceDialog.getByRole('button', { name: 'Replace and load' }).click()
+  await expect(composer).toHaveValue('Reusable exact prompt')
+
+  await page.getByRole('button', { name: 'Open Library' }).click()
+  await page.getByRole('dialog', { name: 'Library' }).getByRole('tab', { name: /Recipes/ }).click()
+  await expect(page.getByText('Reusable studio setup', { exact: true })).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  await page.screenshot({ path: testInfo.outputPath('library-recipes.png'), fullPage: true })
 })
