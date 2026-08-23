@@ -522,6 +522,7 @@ test('shows server-owned item progress without viewport overflow', async ({ page
   expect(promptBox?.height ?? Infinity).toBeLessThan(44)
 
   const completedItem = page.getByRole('button', { name: 'Image 1, completed' })
+  await expect(completedItem.locator('img[src$="?thumb"]')).toHaveCount(1)
   const itemBox = await completedItem.boundingBox()
   expect(itemBox).not.toBeNull()
   expect(Math.abs((itemBox?.width ?? 0) / (itemBox?.height ?? 1) - (1024 / 1232))).toBeLessThan(0.02)

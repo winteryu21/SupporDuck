@@ -618,7 +618,7 @@ export function getThumbPath(workspaceId: string | null, filename: string): stri
  *
  * Called once at server startup.
  */
-export async function migrateExistingThumbnails(): Promise<void> {
+export async function migrateExistingThumbnails(signal?: AbortSignal): Promise<void> {
   try {
     const wsEntries = await readdir(BASE_DIR)
     let movedMeta = 0
@@ -626,6 +626,7 @@ export async function migrateExistingThumbnails(): Promise<void> {
     let generatedThumbs = 0
 
     for (const wsDir of wsEntries) {
+      if (signal?.aborted) return
       const dir = join(BASE_DIR, wsDir)
       const metaDir = join(dir, META_SUBDIR)
       const thumbDir = join(dir, THUMB_SUBDIR)
@@ -644,6 +645,7 @@ export async function migrateExistingThumbnails(): Promise<void> {
       // Move legacy JSON sidecars to .meta/
       const jsonFiles = files.filter((f) => f.endsWith('.json'))
       for (const jf of jsonFiles) {
+        if (signal?.aborted) return
         const src = join(dir, jf)
         const dst = join(metaDir, jf)
         if (!existsSync(dst)) {
@@ -659,6 +661,7 @@ export async function migrateExistingThumbnails(): Promise<void> {
       // Move legacy thumbs to .thumbs/
       const thumbFiles = files.filter((f) => f.includes('_thumb.'))
       for (const tf of thumbFiles) {
+        if (signal?.aborted) return
         const src = join(dir, tf)
         const dst = join(thumbDir, tf)
         if (!existsSync(dst)) {
@@ -687,6 +690,7 @@ export async function migrateExistingThumbnails(): Promise<void> {
       }
 
       for (const img of imageFiles) {
+        if (signal?.aborted) return
         const thumbName = getThumbFilename(img)
         if (existingThumbs.has(thumbName)) continue
 

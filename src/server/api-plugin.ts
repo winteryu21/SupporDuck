@@ -801,9 +801,17 @@ export function apiPlugin(): Plugin {
         (item, signal) => generation.execute(item, signal),
         { maxConcurrent: repository.getSettings().maxConcurrent },
       )
+      const storageAbortController = new AbortController()
+      const storageWarmup = (async () => {
+        await libraryIndexer.start()
+        if (!storageAbortController.signal.aborted) {
+          await migrateExistingThumbnails(storageAbortController.signal)
+        }
+      })().catch((error: unknown) => {
+        console.warn('[storage] Background preparation failed:', error)
+      })
       runner.start()
       void startOAuthProxy(OAUTH_PROXY_PORT)
-      void migrateExistingThumbnails().finally(() => { void libraryIndexer.start() })
 
       server.middlewares.use('/images', (req: IncomingMessage, res: ServerResponse, next) => {
         if (req.method !== 'GET') return next()
@@ -829,8 +837,8 @@ export function apiPlugin(): Plugin {
       const cleanup = async (): Promise<void> => {
         if (cleanedUp) return
         cleanedUp = true
-        await runner.stop()
-        await libraryIndexer.stop()
+        storageAbortController.abort()
+        await Promise.all([runner.stop(), libraryIndexer.stop(), storageWarmup])
         repository.close()
         await stopOAuthProxy()
       }

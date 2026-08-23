@@ -883,9 +883,11 @@ function JobViewer({
               >
                 {image ? (
                   <img
-                    src={getImageUrl(job.workspaceId, image.filename)}
+                    src={getThumbUrl(job.workspaceId, image.filename)}
                     alt={job.prompt}
                     className={styles.jobImage}
+                    loading="lazy"
+                    decoding="async"
                   />
                 ) : (
                   <div className={styles.itemPending}>
@@ -1013,13 +1015,14 @@ function GalleryImageViewer({ view }: { view: GalleryView }) {
   }, [displayedImage.src, src, view.prompt])
 
   useEffect(() => {
+    if (displayedImage.src !== src || !displayedImageReady) return
     const index = galleryEntries.findIndex((entry) => (
       entry.filename === view.filename && entry.workspaceId === view.workspaceId
     ))
     if (index === -1) return
 
     const timer = window.setTimeout(() => {
-      const candidates = [index - 2, index - 1, index + 1, index + 2]
+      const candidates = [index - 1, index + 1]
       const preloads: HTMLImageElement[] = []
       for (const candidate of candidates) {
         const entry = galleryEntries[candidate]
@@ -1030,9 +1033,9 @@ function GalleryImageViewer({ view }: { view: GalleryView }) {
         preloads.push(image)
       }
       preloadedImagesRef.current = preloads
-    }, 120)
+    }, 200)
     return () => window.clearTimeout(timer)
-  }, [galleryEntries, view.filename, view.workspaceId])
+  }, [displayedImage.src, displayedImageReady, galleryEntries, src, view.filename, view.workspaceId])
 
   const handleFavorite = useCallback(async () => {
     setNotice(null)
