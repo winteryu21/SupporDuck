@@ -236,7 +236,7 @@ function requestGroupCte(workspaceId: string | null): string {
         MAX(CASE WHEN j.batch_id IS NULL THEN j.seq ELSE b.seq END) AS display_seq,
         MAX(COALESCE(b.run_count, 1)) AS run_count,
         MAX(b.dispatch_policy) AS dispatch_policy,
-        MIN(j.prompt) AS prompt,
+        MIN(j.seq) AS prompt_job_seq,
         MIN(COALESCE(b.created_at, j.created_at)) AS created_at,
         MAX(j.updated_at) AS updated_at,
         MAX(j.seq) AS sort_seq,
@@ -250,8 +250,7 @@ function requestGroupCte(workspaceId: string | null): string {
         SUM(j.item_interrupted) AS interrupted,
         MAX(j.item_attempt) AS attempt,
         MIN(j.item_next_retry_at) AS next_retry_at,
-        MAX(j.error) AS error,
-        MAX(j.error_code) AS error_code,
+        MAX(CASE WHEN j.error IS NOT NULL THEN j.seq END) AS error_job_seq,
         CASE
           WHEN SUM(CASE WHEN j.status IN ('queued', 'running', 'retry_wait') THEN 1 ELSE 0 END) > 0
             AND SUM(CASE
@@ -494,6 +493,7 @@ function emptyProgress(total: number): JobProgress {
 /** SQLite control-plane repository for generation jobs and individual image items. */
 export class JobRepository {
   private readonly db: Database.Database
+  private readonly requestGroupCache = new Map<string, RequestGroupsResponse>()
 
   constructor(path = DEFAULT_DB_PATH) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
@@ -967,6 +967,7 @@ export class JobRepository {
       }
     })
     insert()
+    this.invalidateRequestGroups()
 
     const job = this.getJob(id)
     if (!job) throw new Error(`Failed to create job ${id}`)
@@ -1035,6 +1036,7 @@ export class JobRepository {
       }
     })
     insert()
+    this.invalidateRequestGroups()
 
     return { batchId, jobs: this.listBatchJobs(batchId) }
   }
@@ -1152,6 +1154,9 @@ export class JobRepository {
     workspaceId: string | null,
     limit = REQUEST_GROUP_PAGE_SIZE,
   ): RequestGroupsResponse {
+    const cacheKey = `${workspaceId ?? ''}\u0000${limit}`
+    const cached = this.requestGroupCache.get(cacheKey)
+    if (cached) return cached
     const rows = this.db.prepare(`
       ${requestGroupCte(workspaceId)},
       ranked AS (
@@ -1174,8 +1179,11 @@ export class JobRepository {
           COALESCE(SUM(interrupted), 0) AS all_interrupted
         FROM classified
       )
-      SELECT ranked.*, stats.*
-      FROM ranked CROSS JOIN stats
+      SELECT ranked.*, prompt_job.prompt, error_job.error, error_job.error_code, stats.*
+      FROM ranked
+      JOIN jobs prompt_job ON prompt_job.seq = ranked.prompt_job_seq
+      LEFT JOIN jobs error_job ON error_job.seq = ranked.error_job_seq
+      CROSS JOIN stats
       WHERE ranked.filter = 'active' OR ranked.page_index <= @limit
       ORDER BY ranked.sort_seq DESC
     `).all({ ...(workspaceId === null ? {} : { workspaceId }), limit }) as RequestOverviewRow[]
@@ -1199,7 +1207,7 @@ export class JobRepository {
     const completedRows = rows.filter((row) => row.filter === 'completed')
     const failedRows = rows.filter((row) => row.filter === 'failed')
 
-    return {
+    const response = {
       groups: rows.map(toRequestGroupSummary),
       counts,
       progress,
@@ -1212,6 +1220,8 @@ export class JobRepository {
           : null,
       },
     }
+    this.requestGroupCache.set(cacheKey, response)
+    return response
   }
 
   listRequestGroupPage(
@@ -1222,7 +1232,10 @@ export class JobRepository {
   ): RequestGroupPageResponse {
     const rows = this.db.prepare(`
       ${requestGroupCte(workspaceId)}
-      SELECT * FROM classified
+      SELECT classified.*, prompt_job.prompt, error_job.error, error_job.error_code
+      FROM classified
+      JOIN jobs prompt_job ON prompt_job.seq = classified.prompt_job_seq
+      LEFT JOIN jobs error_job ON error_job.seq = classified.error_job_seq
       WHERE filter = @filter AND sort_seq < @before
       ORDER BY sort_seq DESC
       LIMIT @limit
@@ -1542,6 +1555,7 @@ export class JobRepository {
       DELETE FROM jobs WHERE id = @jobId
         AND status IN ('completed', 'failed', 'cancelled', 'interrupted')
     `).run({ jobId })
+    if (result.changes === 1) this.invalidateRequestGroups()
     return result.changes === 1
   }
 
@@ -1555,7 +1569,9 @@ export class JobRepository {
       this.db.prepare('DELETE FROM jobs WHERE batch_id = @batchId').run({ batchId })
       return this.db.prepare('DELETE FROM job_batches WHERE id = @batchId').run({ batchId })
     })
-    return remove().changes === 1
+    const removed = remove().changes === 1
+    if (removed) this.invalidateRequestGroups()
+    return removed
   }
 
   private recalculateJob(jobId: string, now: number): void {
@@ -1637,6 +1653,11 @@ export class JobRepository {
       integrityNotReported,
       now,
     })
+    this.invalidateRequestGroups()
+  }
+
+  private invalidateRequestGroups(): void {
+    this.requestGroupCache.clear()
   }
 
   private writeLibraryImage(image: LibraryImageSummary): void {

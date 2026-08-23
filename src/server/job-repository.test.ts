@@ -201,6 +201,26 @@ describe('JobRepository', () => {
     repository.close()
   })
 
+  it('reuses idle request summaries and invalidates them on item transitions', () => {
+    const repository = new JobRepository(':memory:')
+    repository.createJob(request({ n: 1 }), { id: 'cached_summary' })
+
+    const queued = repository.listRequestGroups(null)
+    expect(repository.listRequestGroups(null)).toBe(queued)
+    expect(queued.progress).toMatchObject({ queued: 1, running: 0 })
+
+    const claim = repository.claimNextItem(null)!
+    const running = repository.listRequestGroups(null)
+    expect(running).not.toBe(queued)
+    expect(running.progress).toMatchObject({ queued: 0, running: 1 })
+
+    repository.completeItem(claim.itemId, image('cached.png'))
+    const completed = repository.listRequestGroups(null)
+    expect(completed).not.toBe(running)
+    expect(completed.progress).toMatchObject({ running: 0, succeeded: 1 })
+    repository.close()
+  })
+
   it('classifies a partially successful batch as completed with its aggregate rate inputs', () => {
     const repository = new JobRepository(':memory:')
     const batch = repository.createBatch(request({ n: 1 }), 2, 'global')
