@@ -239,6 +239,22 @@ function firstBatchResult(jobs: RequestItem[]): {
   return first
 }
 
+function batchGalleryViews(jobs: RequestItem[]): GalleryView[] {
+  return jobs.flatMap((job) => job.items.flatMap((item) => {
+    const view = galleryViewForItem(job, item)
+    return view ? [{
+      view,
+      completedAt: item.completedAt ?? job.createdAt,
+      runIndex: job.batch?.index ?? 0,
+      itemIndex: item.index,
+    }] : []
+  })).sort((left, right) => (
+    right.completedAt - left.completedAt ||
+    right.runIndex - left.runIndex ||
+    right.itemIndex - left.itemIndex
+  )).map(({ view }) => view)
+}
+
 /** Right-side canvas showing either a selected job or a stored gallery image. */
 export function ImageCanvas() {
   const galleryView = useRequestStore((state) => state.galleryView)
@@ -329,6 +345,7 @@ function BatchOverview({
   onFocusRun: (jobId: string) => void
 }) {
   const setGalleryView = useRequestStore((state) => state.setGalleryView)
+  const setGalleryEntries = useRequestStore((state) => state.setGalleryEntries)
   const cancelRequest = useRequestStore((state) => state.cancelRequest)
   const cancelBatch = useRequestStore((state) => state.cancelBatch)
   const retryRequest = useRequestStore((state) => state.retryRequest)
@@ -343,12 +360,16 @@ function BatchOverview({
   const aspectRatio = requestedAspectRatio(first.request.size)
   const minimumMatrixWidth = 112 + imagesPerRun * 80
   const firstResult = firstBatchResult(jobs)
+  const galleryEntries = useMemo(() => batchGalleryViews(jobs), [jobs])
 
   if (!batch) return <JobViewer job={first} />
 
   const openImage = (job: RequestItem, item: RequestItem['items'][number]) => {
     const view = galleryViewForItem(job, item)
-    if (view) setGalleryView(view)
+    if (view) {
+      setGalleryEntries(galleryEntries)
+      setGalleryView(view)
+    }
   }
 
   const openComparison = (job: RequestItem, item: RequestItem['items'][number]) => {

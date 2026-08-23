@@ -1,12 +1,16 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { Maximize2, Star } from 'lucide-react'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
 import { useRequestStore } from '../../stores/useRequestStore.ts'
 import { imageLibraryKey, useLibraryStore } from '../../stores/useLibraryStore.ts'
-import { apiLoadHistory, getThumbUrl, type HistoryEntry } from '../../api/client.ts'
+import {
+  apiLoadLibraryImages,
+  getThumbUrl,
+  type LibraryImageSummary,
+} from '../../api/client.ts'
 import { LibraryPopup } from './LibraryPopup.tsx'
-import { entryToGalleryView } from './gallery-view.ts'
+import { librarySummaryToGalleryView } from './gallery-view.ts'
 import styles from './Gallery.module.css'
 
 /**
@@ -25,31 +29,38 @@ export function Gallery() {
   const favorites = useLibraryStore((state) => state.favorites)
   const initializeLibrary = useLibraryStore((state) => state.initialize)
 
-  const [entries, setEntries] = useState<HistoryEntry[]>([])
+  const [entries, setEntries] = useState<LibraryImageSummary[]>([])
   const [loading, setLoading] = useState(false)
+  const [indexing, setIndexing] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [popupOpen, setPopupOpen] = useState(false)
   const gridRef = useRef<HTMLDivElement>(null)
+  const loadEpochRef = useRef(0)
 
-  /** Load history entries for the active workspace. */
+  /** Load the recent compact Library page for the active workspace. */
   const loadEntries = useCallback(async () => {
+    const epoch = ++loadEpochRef.current
     setLoading(true)
     setLoadError(null)
     try {
-      const data = await apiLoadHistory(activeId)
-      setEntries(data)
-      // Store as GalleryView[] for navigation
-      const views = data.map(entryToGalleryView)
-      setGalleryEntries(views)
-      return data
+      const data = await apiLoadLibraryImages({
+        workspaceId: activeId,
+        limit: 100,
+        sort: 'newest',
+      })
+      if (epoch !== loadEpochRef.current) return []
+      setEntries(data.entries)
+      setIndexing(data.index.status === 'indexing')
+      return data.entries
     } catch (e) {
-      console.warn('[gallery] Failed to load history:', e)
+      if (epoch !== loadEpochRef.current) return []
+      console.warn('[gallery] Failed to load Library:', e)
       setLoadError(e instanceof Error ? e.message : 'Failed to load gallery')
       return []
     } finally {
-      setLoading(false)
+      if (epoch === loadEpochRef.current) setLoading(false)
     }
-  }, [activeId, setGalleryEntries])
+  }, [activeId])
 
   // Reload when the workspace changes or a request completes.
   useEffect(() => {
@@ -59,6 +70,17 @@ export function Gallery() {
     }, 0)
     return () => window.clearTimeout(timer)
   }, [completedCount, initializeLibrary, loadEntries])
+
+  useEffect(() => {
+    if (!indexing) return
+    const timer = window.setTimeout(() => { void loadEntries() }, 750)
+    return () => window.clearTimeout(timer)
+  }, [indexing, loadEntries])
+
+  const galleryEntries = useMemo(
+    () => entries.map(librarySummaryToGalleryView),
+    [entries],
+  )
 
   /** Determine which filename is currently "selected" for highlighting. */
   const selectedFilename = galleryView?.workspaceId === activeId ? galleryView.filename : null
@@ -105,8 +127,8 @@ export function Gallery() {
                   data-filename={entry.filename}
                   className={`${styles.thumb} ${isSelected ? styles.thumbSelected : ''}`}
                   onClick={() => {
-                    setGalleryEntries(entries.map(entryToGalleryView))
-                    setGalleryView(entryToGalleryView(entry))
+                    setGalleryEntries(galleryEntries)
+                    setGalleryView(librarySummaryToGalleryView(entry))
                   }}
                   title={entry.prompt}
                 >

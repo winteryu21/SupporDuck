@@ -9,12 +9,21 @@ import {
   X,
 } from 'lucide-react'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
-import { restoreComposer, useRequestStore } from '../../stores/useRequestStore.ts'
+import {
+  restoreComposer,
+  useRequestStore,
+  type GalleryView,
+} from '../../stores/useRequestStore.ts'
 import { imageLibraryKey, useLibraryStore } from '../../stores/useLibraryStore.ts'
 import { recipeToComposerRestore } from '../../shared/recipes.ts'
-import type { PromptRecipe } from '../../shared/contracts.ts'
-import { apiLoadHistory, getThumbUrl, type HistoryEntry } from '../../api/client.ts'
-import { entryToGalleryView } from './gallery-view.ts'
+import type { LibraryIndexState, PromptRecipe } from '../../shared/contracts.ts'
+import {
+  apiLoadLibraryImages,
+  getThumbUrl,
+  type HistoryEntry,
+  type LibraryImageSummary,
+} from '../../api/client.ts'
+import { entryToGalleryView, librarySummaryToGalleryView } from './gallery-view.ts'
 import styles from './LibraryPopup.module.css'
 
 type SortMode = 'newest' | 'oldest'
@@ -22,6 +31,35 @@ type LibraryTab = 'all' | 'favorites' | 'recipes'
 
 const GAP = 12
 const BUFFER_ROWS = 3
+const PAGE_SIZE = 120
+
+type LibraryListEntry = {
+  filename: string
+  workspaceId: string | null
+  prompt: string
+  resolution: string
+  view: GalleryView
+}
+
+function summaryToListEntry(entry: LibraryImageSummary): LibraryListEntry {
+  return {
+    filename: entry.filename,
+    workspaceId: entry.workspaceId,
+    prompt: entry.prompt,
+    resolution: entry.requestedSize,
+    view: librarySummaryToGalleryView(entry),
+  }
+}
+
+function historyToListEntry(entry: HistoryEntry): LibraryListEntry {
+  return {
+    filename: entry.filename,
+    workspaceId: entry.workspaceId,
+    prompt: entry.userPrompt || entry.prompt,
+    resolution: entry.request?.size ?? entry.requested?.size ?? entry.size ?? 'auto',
+    view: entryToGalleryView(entry),
+  }
+}
 
 function columnCount(width: number): number {
   if (width < 520) return 2
@@ -57,10 +95,19 @@ export function LibraryPopup({ onClose }: { onClose: () => void }) {
   const toggleFavorite = useLibraryStore((state) => state.toggleFavorite)
   const deleteRecipe = useLibraryStore((state) => state.deleteRecipe)
 
-  const [entries, setEntries] = useState<HistoryEntry[]>([])
+  const [entries, setEntries] = useState<LibraryImageSummary[]>([])
+  const [total, setTotal] = useState(0)
+  const [nextCursor, setNextCursor] = useState<string | null>(null)
+  const [indexState, setIndexState] = useState<LibraryIndexState>({
+    status: 'indexing',
+    indexed: 0,
+    total: 0,
+  })
   const [loading, setLoading] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [tab, setTab] = useState<LibraryTab>('all')
   const [search, setSearch] = useState('')
+  const [imageQuery, setImageQuery] = useState('')
   const [sort, setSort] = useState<SortMode>('newest')
   const [actionError, setActionError] = useState<string | null>(null)
   const [pendingLoad, setPendingLoad] = useState<PromptRecipe | null>(null)
@@ -68,31 +115,99 @@ export function LibraryPopup({ onClose }: { onClose: () => void }) {
   const [deleting, setDeleting] = useState(false)
 
   const scrollRef = useRef<HTMLDivElement>(null)
+  const loadEpochRef = useRef(0)
+  const pageLoadingRef = useRef(false)
   const [scrollTop, setScrollTop] = useState(0)
   const [containerHeight, setContainerHeight] = useState(0)
   const [cols, setCols] = useState(6)
   const [itemSize, setItemSize] = useState(0)
 
-  /** Load history entries for the active workspace. */
+  useEffect(() => {
+    const timer = window.setTimeout(() => setImageQuery(search.trim()), 250)
+    return () => window.clearTimeout(timer)
+  }, [search])
+
+  /** Load the first compact Library page for the active query. */
   const loadEntries = useCallback(async () => {
+    const epoch = ++loadEpochRef.current
+    pageLoadingRef.current = false
     setLoading(true)
+    setLoadingMore(false)
+    setActionError(null)
     try {
-      setEntries(await apiLoadHistory(activeId))
+      const page = await apiLoadLibraryImages({
+        workspaceId: activeId,
+        limit: PAGE_SIZE,
+        sort,
+        query: imageQuery,
+      })
+      if (epoch !== loadEpochRef.current) return
+      setEntries(page.entries)
+      setTotal(page.total)
+      setNextCursor(page.nextCursor)
+      setIndexState(page.index)
     } catch (error) {
-      console.warn('[library] Failed to load history:', error)
+      if (epoch !== loadEpochRef.current) return
+      console.warn('[library] Failed to load images:', error)
       setActionError(error instanceof Error ? error.message : 'Failed to load gallery')
     } finally {
-      setLoading(false)
+      if (epoch === loadEpochRef.current) setLoading(false)
     }
-  }, [activeId])
+  }, [activeId, imageQuery, sort])
+
+  const loadMoreEntries = useCallback(async () => {
+    if (!nextCursor || loading || pageLoadingRef.current) return
+    const epoch = loadEpochRef.current
+    pageLoadingRef.current = true
+    setLoadingMore(true)
+    try {
+      const page = await apiLoadLibraryImages({
+        workspaceId: activeId,
+        cursor: nextCursor,
+        limit: PAGE_SIZE,
+        sort,
+        query: imageQuery,
+      })
+      if (epoch !== loadEpochRef.current) return
+      setEntries((current) => {
+        const keys = new Set(current.map((entry) => imageLibraryKey(entry.workspaceId, entry.filename)))
+        return [...current, ...page.entries.filter((entry) => (
+          !keys.has(imageLibraryKey(entry.workspaceId, entry.filename))
+        ))]
+      })
+      setTotal(page.total)
+      setNextCursor(page.nextCursor)
+      setIndexState(page.index)
+    } catch (error) {
+      if (epoch !== loadEpochRef.current) return
+      console.warn('[library] Failed to load the next page:', error)
+      setActionError(error instanceof Error ? error.message : 'Failed to load more images')
+    } finally {
+      if (epoch === loadEpochRef.current) {
+        pageLoadingRef.current = false
+        setLoadingMore(false)
+      }
+    }
+  }, [activeId, imageQuery, loading, nextCursor, sort])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void loadEntries()
-      void initializeLibrary()
-    }, 0)
+    void initializeLibrary()
+  }, [initializeLibrary])
+
+  useEffect(() => {
+    if (tab !== 'all') return
+    const timer = window.setTimeout(() => { void loadEntries() }, 0)
     return () => window.clearTimeout(timer)
-  }, [initializeLibrary, loadEntries])
+  }, [loadEntries, tab])
+
+  useEffect(() => {
+    if (
+      tab !== 'all' || loading || indexState.status !== 'indexing' ||
+      scrollTop > 8 || entries.length > PAGE_SIZE
+    ) return
+    const timer = window.setTimeout(() => { void loadEntries() }, 750)
+    return () => window.clearTimeout(timer)
+  }, [entries.length, indexState.status, loadEntries, loading, scrollTop, tab])
 
   useEffect(() => {
     const handleKey = (event: KeyboardEvent) => {
@@ -132,23 +247,28 @@ export function LibraryPopup({ onClose }: { onClose: () => void }) {
   const favoriteKeys = useMemo(() => new Set(favorites.map((favorite) => (
     imageLibraryKey(favorite.workspaceId, favorite.filename)
   ))), [favorites])
-  const imageEntries = tab === 'favorites'
-    ? favorites.map((favorite) => favorite.entry)
-    : entries
+  const allImageEntries = useMemo(
+    () => entries.map(summaryToListEntry),
+    [entries],
+  )
+  const favoriteImageEntries = useMemo(
+    () => favorites.map((favorite) => historyToListEntry(favorite.entry)),
+    [favorites],
+  )
 
   const filteredEntries = useMemo(() => {
-    let result = imageEntries
+    if (tab !== 'favorites') return allImageEntries
+    let result = favoriteImageEntries
     if (search.trim()) {
       const query = search.trim().toLowerCase()
       result = result.filter((entry) =>
         entry.prompt.toLowerCase().includes(query) ||
-        entry.userPrompt.toLowerCase().includes(query) ||
-        (entry.revisedPrompt?.toLowerCase().includes(query) ?? false),
+        (entry.view.revisedPrompt?.toLowerCase().includes(query) ?? false),
       )
     }
     if (sort === 'oldest') result = [...result].reverse()
     return result
-  }, [imageEntries, search, sort])
+  }, [allImageEntries, favoriteImageEntries, search, sort, tab])
 
   const filteredRecipes = useMemo(() => {
     if (!search.trim()) return recipes
@@ -172,13 +292,24 @@ export function LibraryPopup({ onClose }: { onClose: () => void }) {
   }, [cols, endRow, filteredEntries, startRow])
   const topOffset = startRow * itemSize
 
-  const handleSelect = (entry: HistoryEntry) => {
-    setGalleryEntries(filteredEntries.map(entryToGalleryView))
-    setGalleryView(entryToGalleryView(entry))
+  const handleGridScroll = () => {
+    const element = scrollRef.current
+    if (!element) return
+    setScrollTop(element.scrollTop)
+    const preloadDistance = Math.max(itemSize * 3, 320)
+    if (
+      tab === 'all' && nextCursor &&
+      element.scrollTop + element.clientHeight >= element.scrollHeight - preloadDistance
+    ) void loadMoreEntries()
+  }
+
+  const handleSelect = (entry: LibraryListEntry) => {
+    setGalleryEntries(filteredEntries.map((candidate) => candidate.view))
+    setGalleryView(entry.view)
     onClose()
   }
 
-  const handleToggleFavorite = async (entry: HistoryEntry) => {
+  const handleToggleFavorite = async (entry: LibraryListEntry) => {
     setActionError(null)
     try {
       const favorited = await toggleFavorite(entry.workspaceId, entry.filename)
@@ -223,10 +354,16 @@ export function LibraryPopup({ onClose }: { onClose: () => void }) {
   const selectedKey = galleryView
     ? imageLibraryKey(galleryView.workspaceId, galleryView.filename)
     : null
-  const count = tab === 'recipes' ? filteredRecipes.length : filteredEntries.length
+  const count = tab === 'all'
+    ? total
+    : tab === 'recipes' ? filteredRecipes.length : filteredEntries.length
   const scopeLabel = tab === 'all'
     ? activeWorkspace?.name ?? 'Scratchpad'
     : tab === 'favorites' ? 'All workspaces' : 'Reusable setups'
+  const imageLoading = tab === 'all' ? loading : libraryLoading
+  const indexLabel = tab === 'all' && indexState.status === 'indexing'
+    ? ` · Indexing ${indexState.indexed}/${indexState.total}`
+    : ''
 
   return (
     <div className={styles.overlay} onMouseDown={(event) => {
@@ -236,7 +373,9 @@ export function LibraryPopup({ onClose }: { onClose: () => void }) {
         <div className={styles.header}>
           <div className={styles.headerLeft}>
             <h2 id="library-title" className={styles.title}>Library</h2>
-            <span className={styles.count}>{count} {tab === 'recipes' ? 'recipes' : 'images'} · {scopeLabel}</span>
+            <span className={styles.count}>
+              {count} {tab === 'recipes' ? 'recipes' : 'images'} · {scopeLabel}{indexLabel}
+            </span>
           </div>
           <div className={styles.headerRight}>
             <div className={styles.searchBox}>
@@ -286,7 +425,9 @@ export function LibraryPopup({ onClose }: { onClose: () => void }) {
         <div
           className={styles.gridContainer}
           ref={scrollRef}
-          onScroll={() => setScrollTop(scrollRef.current?.scrollTop ?? 0)}
+          role="region"
+          aria-label={tab === 'recipes' ? 'Saved recipes' : 'Library images'}
+          onScroll={handleGridScroll}
         >
           {tab === 'recipes' ? (
             <RecipeList
@@ -297,10 +438,10 @@ export function LibraryPopup({ onClose }: { onClose: () => void }) {
             />
           ) : (
             <>
-              {(loading || libraryLoading) && imageEntries.length === 0 && (
+              {imageLoading && filteredEntries.length === 0 && (
                 <p className={styles.empty}><LoaderCircle className={styles.spinner} size={18} aria-hidden="true" />Loading...</p>
               )}
-              {!loading && !libraryLoading && filteredEntries.length === 0 && (
+              {!imageLoading && filteredEntries.length === 0 && (
                 <p className={styles.empty}>
                   {search
                     ? 'No matching images'
@@ -335,6 +476,12 @@ export function LibraryPopup({ onClose }: { onClose: () => void }) {
                     })}
                   </div>
                 </div>
+              )}
+              {tab === 'all' && loadingMore && (
+                <p className={styles.loadingMore} role="status">
+                  <LoaderCircle className={styles.spinner} size={16} aria-hidden="true" />
+                  Loading more images...
+                </p>
               )}
             </>
           )}
@@ -374,7 +521,7 @@ function GalleryItem({
   onSelect,
   onToggleFavorite,
 }: {
-  entry: HistoryEntry
+  entry: LibraryListEntry
   isSelected: boolean
   favorite: boolean
   pending: boolean
@@ -382,8 +529,8 @@ function GalleryItem({
   onToggleFavorite: () => void
 }) {
   const thumbUrl = getThumbUrl(entry.workspaceId, entry.filename)
-  const promptText = entry.userPrompt || entry.prompt
-  const resolution = entry.size || 'auto'
+  const promptText = entry.prompt
+  const resolution = entry.resolution
 
   return (
     <div className={`${styles.item} ${isSelected ? styles.itemSelected : ''}`}>

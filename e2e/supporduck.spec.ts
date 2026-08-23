@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import type { GenerationJob } from '../src/shared/contracts.ts'
+import type { GenerationJob, LibraryImageSummary } from '../src/shared/contracts.ts'
 import { aggregateJobProgress, groupGenerationJobs } from '../src/shared/job-groups.ts'
 import { summarizePromptIntegrity } from '../src/shared/prompt-integrity.ts'
 
@@ -81,6 +81,49 @@ const imageMetadata = {
     format: 'webp',
     encodingQuality: 82,
   },
+}
+
+function toLibrarySummary(entry: Record<string, unknown>): LibraryImageSummary {
+  const provenance = entry.promptProvenance as Record<string, unknown> | undefined
+  const request = entry.request as Record<string, unknown> | undefined
+  const providerOutput = entry.providerOutput as Record<string, unknown> | undefined
+  const storedOutput = entry.storedOutput as Record<string, unknown> | undefined
+  const mode = provenance?.mode === 'direct' || provenance?.mode === 'preserve'
+    ? provenance.mode
+    : provenance?.mode === 'faithful' ? 'direct' : 'adaptive'
+  return {
+    filename: String(entry.filename),
+    workspaceId: typeof entry.workspaceId === 'string' ? entry.workspaceId : null,
+    createdAt: typeof entry.createdAt === 'number' ? entry.createdAt : 0,
+    prompt: String(provenance?.original ?? entry.userPrompt ?? entry.prompt ?? ''),
+    revisedPrompt: typeof provenance?.revised === 'string'
+      ? provenance.revised
+      : typeof entry.revisedPrompt === 'string' ? entry.revisedPrompt : null,
+    promptMode: mode,
+    orchestratorModel: mode === 'direct'
+      ? null
+      : typeof request?.orchestratorModel === 'string' ? request.orchestratorModel : 'gpt-5.6-terra',
+    quality: request?.quality === 'low' || request?.quality === 'medium' || request?.quality === 'high'
+      ? request.quality
+      : 'auto',
+    requestedSize: typeof request?.size === 'string' ? request.size : String(entry.size ?? 'auto'),
+    format: storedOutput?.format === 'jpeg' || storedOutput?.format === 'webp'
+      ? storedOutput.format
+      : 'png',
+    moderation: mode === 'direct'
+      ? 'provider_default'
+      : request?.moderation === 'auto' ? 'auto' : 'low',
+    background: request?.background === 'opaque' ? 'opaque' : 'auto',
+    encodingQuality: typeof request?.encodingQuality === 'number' ? request.encodingQuality : null,
+    actualWidth: typeof providerOutput?.width === 'number' ? providerOutput.width : null,
+    actualHeight: typeof providerOutput?.height === 'number' ? providerOutput.height : null,
+    warningCodes: Array.isArray(entry.warningCodes) ? entry.warningCodes as string[] : [],
+    referenceCount: typeof request?.referenceCount === 'number' ? request.referenceCount : 0,
+    useWebSearch: mode !== 'direct' && request?.useWebSearch === true,
+    additionalOrchestratorInstructions: typeof request?.additionalOrchestratorInstructions === 'string'
+      ? request.additionalOrchestratorInstructions
+      : null,
+  }
 }
 
 const runningPrompt = [
@@ -410,6 +453,34 @@ async function mockRuntime(page: Page, options: MockRuntimeOptions = {}): Promis
     return route.fulfill({
       contentType: 'application/json',
       body: JSON.stringify({ recipes }),
+    })
+  })
+  await page.route('**/api/library/images*', (route) => {
+    const url = new URL(route.request().url())
+    const workspaceId = url.searchParams.get('workspaceId')
+    const query = (url.searchParams.get('query') ?? '').trim().toLowerCase()
+    const sort = url.searchParams.get('sort') === 'oldest' ? 'oldest' : 'newest'
+    const limit = Number(url.searchParams.get('limit') ?? 100)
+    const offset = Number(url.searchParams.get('cursor')?.split(':', 1)[0] ?? 0)
+    const matching = history.map(toLibrarySummary).filter((entry) => (
+      entry.workspaceId === workspaceId && (
+        !query || entry.prompt.toLowerCase().includes(query) ||
+        (entry.revisedPrompt?.toLowerCase().includes(query) ?? false)
+      )
+    )).sort((left, right) => {
+      const difference = left.createdAt - right.createdAt || left.filename.localeCompare(right.filename)
+      return sort === 'oldest' ? difference : -difference
+    })
+    const entries = matching.slice(offset, offset + limit)
+    const nextOffset = offset + entries.length
+    return route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        entries,
+        total: matching.length,
+        nextCursor: nextOffset < matching.length ? `${nextOffset}:0` : null,
+        index: { status: 'ready', indexed: history.length, total: history.length },
+      }),
     })
   })
   await page.route('**/api/history*', (route) => route.fulfill({
@@ -996,4 +1067,54 @@ test('favorites images and restores saved prompt recipes', async ({ page }, test
   await expect(page.getByText('Reusable studio setup', { exact: true })).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   await page.screenshot({ path: testInfo.outputPath('library-recipes.png'), fullPage: true })
+})
+
+test('pages and searches a large Library without loading every image', async ({ page }) => {
+  const now = Date.now()
+  const history = Array.from({ length: 250 }, (_, index) => {
+    const prompt = `Library prompt ${index}`
+    const filename = `library-${index}.webp`
+    return {
+      ...imageMetadata,
+      filename,
+      workspaceId: null,
+      createdAt: now - index,
+      userPrompt: prompt,
+      prompt,
+      promptProvenance: {
+        ...imageMetadata.promptProvenance,
+        original: prompt,
+        approved: prompt,
+        sent: prompt,
+      },
+      storedOutput: {
+        ...imageMetadata.storedOutput,
+        filename,
+      },
+    }
+  })
+  const libraryRequests: string[] = []
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/api/library/images') {
+      libraryRequests.push(request.url())
+    }
+  })
+  await mockRuntime(page, { jobs: () => [], history })
+  await page.goto('/')
+
+  await page.getByRole('button', { name: 'Open Library' }).click()
+  const library = page.getByRole('dialog', { name: 'Library' })
+  await expect(library.getByText(/250 images/)).toBeVisible()
+
+  const region = library.getByRole('region', { name: 'Library images' })
+  await region.evaluate((element) => {
+    element.scrollTop = element.scrollHeight
+    element.dispatchEvent(new Event('scroll'))
+  })
+  await expect.poll(() => libraryRequests.some((request) => (
+    new URL(request).searchParams.has('cursor')
+  ))).toBe(true)
+
+  await library.getByRole('searchbox', { name: 'Search image prompts' }).fill('Library prompt 249')
+  await expect(library.getByRole('button', { name: 'View Library prompt 249' })).toBeVisible()
 })

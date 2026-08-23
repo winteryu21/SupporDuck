@@ -1,4 +1,4 @@
-import type { HistoryEntry } from '../../api/client.ts'
+import type { HistoryEntry, LibraryImageSummary } from '../../api/client.ts'
 import { DEFAULT_ORCHESTRATOR_MODEL } from '../../shared/contracts.ts'
 import type { GalleryView, GenerateParams } from '../../stores/useRequestStore.ts'
 
@@ -60,5 +60,35 @@ export function entryToGalleryView(entry: HistoryEntry): GalleryView {
     actualFormat: entry.storedOutput?.format ?? entry.actual?.format ?? format(entry.format),
     warningCodes: entry.warningCodes ?? [],
     referenceCount: request?.referenceCount ?? 0,
+  }
+}
+
+export function librarySummaryToGalleryView(entry: LibraryImageSummary): GalleryView {
+  return {
+    filename: entry.filename,
+    workspaceId: entry.workspaceId,
+    prompt: entry.prompt,
+    revisedPrompt: entry.revisedPrompt,
+    createdAt: entry.createdAt,
+    params: {
+      quality: entry.quality,
+      size: entry.requestedSize,
+      format: entry.format,
+      approvedPrompt: entry.prompt,
+      enhancedPrompt: null,
+      promptMode: entry.promptMode,
+      orchestratorModel: entry.orchestratorModel ?? DEFAULT_ORCHESTRATOR_MODEL,
+      background: entry.background,
+      moderation: entry.moderation,
+      useWebSearch: entry.useWebSearch,
+      additionalOrchestratorInstructions: entry.additionalOrchestratorInstructions,
+      encodingQuality: entry.encodingQuality ?? undefined,
+    },
+    requestedSize: entry.requestedSize,
+    actualWidth: entry.actualWidth,
+    actualHeight: entry.actualHeight,
+    actualFormat: entry.format,
+    warningCodes: entry.warningCodes,
+    referenceCount: entry.referenceCount,
   }
 }
