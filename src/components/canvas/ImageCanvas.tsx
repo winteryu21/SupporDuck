@@ -36,7 +36,7 @@ import {
   itemPromptIntegrity,
   summarizePromptIntegrity,
 } from '../../shared/prompt-integrity.ts'
-import { apiOpenImageFolder, getImageUrl } from '../../api/client.ts'
+import { apiOpenImageFolder, getImageUrl, getThumbUrl } from '../../api/client.ts'
 import { SaveRecipeDialog } from '../common/SaveRecipeDialog.tsx'
 import { ImageInfoPanel } from './ImageInfoPanel.tsx'
 import { RequestInfoPanel } from './RequestInfoPanel.tsx'
@@ -607,10 +607,11 @@ function BatchRunRow({
                   onClick={() => onOpenImage(item)}
                 >
                   <img
-                    src={getImageUrl(job.workspaceId, image.filename)}
+                    src={getThumbUrl(job.workspaceId, image.filename)}
                     alt={job.prompt}
                     className={styles.batchSlotImage}
                     loading="lazy"
+                    decoding="async"
                   />
                 </button>
               ) : (
@@ -929,12 +930,20 @@ function JobViewer({
 
 function GalleryImageViewer({ view }: { view: GalleryView }) {
   const navigateGallery = useRequestStore((state) => state.navigateGallery)
+  const galleryEntries = useRequestStore((state) => state.galleryEntries)
   const favorites = useLibraryStore((state) => state.favorites)
   const pendingFavorites = useLibraryStore((state) => state.pendingFavorites)
   const initializeLibrary = useLibraryStore((state) => state.initialize)
   const toggleFavorite = useLibraryStore((state) => state.toggleFavorite)
   const src = getImageUrl(view.workspaceId, view.filename)
   const viewportRef = useRef<HTMLDivElement>(null)
+  const preloadedImagesRef = useRef<HTMLImageElement[]>([])
+  const [displayedImage, setDisplayedImage] = useState(() => ({
+    src,
+    alt: view.prompt || 'Generated image',
+  }))
+  const [displayedImageReady, setDisplayedImageReady] = useState(false)
+  const [failedImageSrc, setFailedImageSrc] = useState<string | null>(null)
   const [showInfo, setShowInfo] = useState(false)
   const [showPromptComparison, setShowPromptComparison] = useState(false)
   const [showSaveRecipe, setShowSaveRecipe] = useState(false)
@@ -949,6 +958,60 @@ function GalleryImageViewer({ view }: { view: GalleryView }) {
   useEffect(() => {
     void initializeLibrary()
   }, [initializeLibrary])
+
+  useEffect(() => {
+    if (displayedImage.src === src) return
+    let cancelled = false
+    const next = new Image()
+    next.decoding = 'async'
+    next.onload = () => {
+      const show = async () => {
+        try {
+          await next.decode()
+        } catch {
+          // A completed load is still safe to display when explicit decoding is unavailable.
+        }
+        if (cancelled) return
+        setDisplayedImage({ src, alt: view.prompt || 'Generated image' })
+        setDisplayedImageReady(true)
+        setFailedImageSrc(null)
+      }
+      void show()
+    }
+    next.onerror = () => {
+      if (cancelled) return
+      setFailedImageSrc(src)
+      setNotice({ message: 'Failed to load image', error: true })
+    }
+    next.src = src
+    return () => {
+      cancelled = true
+      next.onload = null
+      next.onerror = null
+    }
+  }, [displayedImage.src, src, view.prompt])
+
+  useEffect(() => {
+    const index = galleryEntries.findIndex((entry) => (
+      entry.filename === view.filename && entry.workspaceId === view.workspaceId
+    ))
+    if (index === -1) return
+
+    const timer = window.setTimeout(() => {
+      const candidates = [index - 2, index - 1, index + 1, index + 2]
+      const preloads: HTMLImageElement[] = []
+      for (const candidate of candidates) {
+        const entry = galleryEntries[candidate]
+        if (!entry) continue
+        const image = new Image()
+        image.decoding = 'async'
+        image.src = getImageUrl(entry.workspaceId, entry.filename)
+        preloads.push(image)
+      }
+      preloadedImagesRef.current = preloads
+    }, 120)
+    return () => window.clearTimeout(timer)
+  }, [galleryEntries, view.filename, view.workspaceId])
 
   const handleFavorite = useCallback(async () => {
     setNotice(null)
@@ -1027,6 +1090,9 @@ function GalleryImageViewer({ view }: { view: GalleryView }) {
   const promptIntegrity = view.params.promptMode === 'preserve'
     ? classifyPromptIntegrity(view.prompt, view.revisedPrompt)
     : null
+  const imageLoading = failedImageSrc !== src && (
+    displayedImage.src !== src || !displayedImageReady
+  )
 
   return (
     <div className={styles.canvas}>
@@ -1085,13 +1151,28 @@ function GalleryImageViewer({ view }: { view: GalleryView }) {
       <div className={styles.viewport} ref={viewportRef}>
         <div className={styles.imageWrapper}>
           <img
-            key={view.filename}
-            src={src}
-            alt={view.prompt || 'Generated image'}
+            key={displayedImage.src}
+            src={displayedImage.src}
+            alt={displayedImage.alt}
             className={styles.generatedImage}
-            onError={() => setNotice({ message: 'Failed to load image', error: true })}
+            onLoad={() => {
+              if (displayedImage.src === src) {
+                setDisplayedImageReady(true)
+                setFailedImageSrc(null)
+              }
+            }}
+            onError={() => {
+              setFailedImageSrc(displayedImage.src)
+              setNotice({ message: 'Failed to load image', error: true })
+            }}
           />
         </div>
+        {imageLoading && (
+          <span className={styles.imageLoading} role="status" aria-live="polite">
+            <LoaderCircle className={styles.inlineSpinner} size={16} aria-hidden="true" />
+            Loading image
+          </span>
+        )}
       </div>
       <div className={styles.infoBar}>
         <div className={styles.infoPromptRow}>

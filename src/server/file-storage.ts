@@ -453,17 +453,15 @@ export async function saveGeneratedImage(
   const filepath = join(dir, filename)
   await writeAtomic(filepath, prepared.bytes)
 
-  // Generate thumbnail (non-blocking — don't await to keep save fast)
+  // Complete the thumbnail before publishing the queue item so list views never
+  // fall back to loading the full-resolution image during completion bursts.
   const thumbPath = join(thumbDir, getThumbFilename(filename))
-  void generateThumbnail(prepared.bytes).then(async (thumb) => {
-    if (thumb) await writeFile(thumbPath, thumb)
-  }).catch((error: unknown) => {
-    console.warn(`[storage] Failed to save thumbnail for ${filename}:`, error)
-  })
-
   const meta = buildImageMetadata(filename, opts, prepared)
-
-  await writeAtomic(join(metaDir, `${filename}.json`), JSON.stringify(meta, null, 2))
+  const thumb = await generateThumbnail(prepared.bytes)
+  await Promise.all([
+    writeAtomic(join(metaDir, `${filename}.json`), JSON.stringify(meta, null, 2)),
+    thumb ? writeAtomic(thumbPath, thumb) : Promise.resolve(),
+  ])
 
   return meta
 }

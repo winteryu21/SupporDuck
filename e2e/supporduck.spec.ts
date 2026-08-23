@@ -770,6 +770,7 @@ test('queues repeated runs as one grouped batch', async ({ page }, testInfo) => 
   await expect(page.getByRole('button', { name: 'Cancel run 2' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Retry failed images in run 3' })).toBeVisible()
   await expect(page.getByText('OpenAI revised 9/9', { exact: true })).toBeVisible()
+  await expect(page.locator('img[src*="batch-complete-"][src$="?thumb"]')).toHaveCount(8)
 
   await page.getByRole('button', {
     name: 'Compare revised prompt for run 1 image 1',
