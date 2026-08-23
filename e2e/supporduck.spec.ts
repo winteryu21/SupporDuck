@@ -727,16 +727,18 @@ test('queues repeated runs as one grouped batch', async ({ page }, testInfo) => 
         promptMode: 'preserve',
         n: 8,
       }
+      const batchNow = Date.now()
       const completedItems = Array.from({ length: 8 }, (_, index) => ({
         ...runningJob.items[0],
         id: `batch_e2e_run_1_item_${index}`,
         index,
         image: { ...image, filename: `batch-complete-${index + 1}.png` },
-        completedAt: Date.now() - (index === 4 ? 5_000 : 1_000),
+        completedAt: batchNow - (index === 4 ? 5_000 : 1_000),
       }))
-      const runningItems = runningJob.items.map((item) => ({
+      const runningItems = runningJob.items.map((item, index) => ({
         ...item,
         id: item.id.replace('job_e2e_running', 'batch_e2e_run_2'),
+        completedAt: index === 0 ? batchNow - 500 : item.completedAt,
       }))
       const failedItems = Array.from({ length: 8 }, (_, index) => ({
         ...runningJob.items[7],
@@ -864,7 +866,7 @@ test('queues repeated runs as one grouped batch', async ({ page }, testInfo) => 
   await page.screenshot({ path: testInfo.outputPath('batch-request.png'), fullPage: true })
 
   await page.getByRole('button', { name: 'Open first completed image in Library' }).click()
-  await expect(page.locator('img[src*="/images/"][src*="batch-complete-5.png"]')).toBeVisible()
+  await expect(page.locator('main img')).toHaveAttribute('src', /batch-complete-5\.png/)
 })
 
 test('makes Preserve prompt revisions visible and comparable', async ({ page }, testInfo) => {
