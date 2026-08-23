@@ -8,10 +8,14 @@ import {
   apiLoadLibraryImages,
   getThumbUrl,
   type LibraryImageSummary,
+  type LibrarySort,
 } from '../../api/client.ts'
-import { LibraryPopup } from './LibraryPopup.tsx'
+import { LibraryPopup, type LibraryImageSelection } from './LibraryPopup.tsx'
 import { librarySummaryToGalleryView } from './gallery-view.ts'
 import styles from './Gallery.module.css'
+
+const PAGE_SIZE = 100
+const PREFETCH_DISTANCE = 20
 
 /**
  * Gallery section showing all generated images in the current workspace.
@@ -26,6 +30,8 @@ export function Gallery() {
   const setGalleryView = useRequestStore((s) => s.setGalleryView)
   const setGalleryEntries = useRequestStore((s) => s.setGalleryEntries)
   const navigateGallery = useRequestStore((s) => s.navigateGallery)
+  const navigationEntries = useRequestStore((s) => s.galleryEntries)
+  const galleryNavigationSource = useRequestStore((s) => s.galleryNavigationSource)
   const favorites = useLibraryStore((state) => state.favorites)
   const initializeLibrary = useLibraryStore((state) => state.initialize)
   const imageRevision = useLibraryStore((state) => state.imageRevision)
@@ -33,10 +39,18 @@ export function Gallery() {
   const [entries, setEntries] = useState<LibraryImageSummary[]>([])
   const [loading, setLoading] = useState(false)
   const [indexing, setIndexing] = useState(false)
+  const [nextCursor, setNextCursor] = useState<string | null>(null)
+  const [navigationCursor, setNavigationCursor] = useState<string | null>(null)
+  const [navigationQuery, setNavigationQuery] = useState('')
+  const [navigationSort, setNavigationSort] = useState<LibrarySort>('newest')
   const [loadError, setLoadError] = useState<string | null>(null)
   const [popupOpen, setPopupOpen] = useState(false)
   const gridRef = useRef<HTMLDivElement>(null)
+  const entriesRef = useRef<LibraryImageSummary[]>([])
   const loadEpochRef = useRef(0)
+  const navigationEpochRef = useRef(0)
+  const navigationCursorRef = useRef<string | null>(null)
+  const pageLoadingRef = useRef(false)
 
   /** Load the recent compact Library page for the active workspace. */
   const loadEntries = useCallback(async () => {
@@ -46,12 +60,25 @@ export function Gallery() {
     try {
       const data = await apiLoadLibraryImages({
         workspaceId: activeId,
-        limit: 100,
+        limit: PAGE_SIZE,
         sort: 'newest',
       })
       if (epoch !== loadEpochRef.current) return []
+      entriesRef.current = data.entries
       setEntries(data.entries)
+      setNextCursor(data.nextCursor)
       setIndexing(data.index.status === 'indexing')
+      const requestState = useRequestStore.getState()
+      if (
+        requestState.galleryNavigationSource === 'sidebar-library' &&
+        requestState.galleryView?.workspaceId === activeId &&
+        navigationCursorRef.current === null &&
+        data.nextCursor &&
+        requestState.galleryEntries.length <= PAGE_SIZE
+      ) {
+        navigationCursorRef.current = data.nextCursor
+        setNavigationCursor(data.nextCursor)
+      }
       return data.entries
     } catch (e) {
       if (epoch !== loadEpochRef.current) return []
@@ -62,6 +89,69 @@ export function Gallery() {
       if (epoch === loadEpochRef.current) setLoading(false)
     }
   }, [activeId])
+
+  /** Extend the active Library navigation session before it reaches its loaded edge. */
+  const loadMoreEntries = useCallback(async () => {
+    if (!navigationCursor || pageLoadingRef.current) return
+    const cursor = navigationCursor
+    const epoch = navigationEpochRef.current
+    pageLoadingRef.current = true
+    try {
+      const page = await apiLoadLibraryImages({
+        workspaceId: activeId,
+        cursor,
+        limit: PAGE_SIZE,
+        sort: navigationSort,
+        query: navigationQuery,
+      })
+      if (epoch !== navigationEpochRef.current) return
+      setLoadError(null)
+      const requestState = useRequestStore.getState()
+      const source = requestState.galleryNavigationSource
+      if (source === 'sidebar-library' || source === 'library-popup') {
+        const navigationKeys = new Set(requestState.galleryEntries.map((entry) => (
+          imageLibraryKey(entry.workspaceId, entry.filename)
+        )))
+        const nextNavigationEntries = [
+          ...requestState.galleryEntries,
+          ...page.entries
+            .filter((entry) => !navigationKeys.has(imageLibraryKey(entry.workspaceId, entry.filename)))
+            .map(librarySummaryToGalleryView),
+        ]
+        setGalleryEntries(nextNavigationEntries, source)
+        navigationCursorRef.current = page.nextCursor
+        setNavigationCursor(page.nextCursor)
+        if (source === 'sidebar-library') {
+          const currentEntries = entriesRef.current
+          const keys = new Set(currentEntries.map((entry) => (
+            imageLibraryKey(entry.workspaceId, entry.filename)
+          )))
+          const mergedEntries = [
+            ...currentEntries,
+            ...page.entries.filter((entry) => (
+              !keys.has(imageLibraryKey(entry.workspaceId, entry.filename))
+            )),
+          ]
+          entriesRef.current = mergedEntries
+          setEntries(mergedEntries)
+          setNextCursor(page.nextCursor)
+          setIndexing(page.index.status === 'indexing')
+        }
+      }
+    } catch (error) {
+      if (epoch !== navigationEpochRef.current) return
+      console.warn('[gallery] Failed to load the next Library page:', error)
+      setLoadError(error instanceof Error ? error.message : 'Failed to load older images')
+    } finally {
+      if (epoch === navigationEpochRef.current) pageLoadingRef.current = false
+    }
+  }, [
+    activeId,
+    navigationCursor,
+    navigationQuery,
+    navigationSort,
+    setGalleryEntries,
+  ])
 
   // Reload when the workspace changes or a request completes.
   useEffect(() => {
@@ -78,6 +168,29 @@ export function Gallery() {
     return () => window.clearTimeout(timer)
   }, [indexing, loadEntries])
 
+  useEffect(() => {
+    if (
+      (galleryNavigationSource !== 'sidebar-library' &&
+        galleryNavigationSource !== 'library-popup') ||
+      !galleryView ||
+      galleryView.workspaceId !== activeId ||
+      !navigationCursor
+    ) return
+    const selectedIndex = navigationEntries.findIndex((entry) => (
+      entry.filename === galleryView.filename && entry.workspaceId === galleryView.workspaceId
+    ))
+    if (selectedIndex < navigationEntries.length - PREFETCH_DISTANCE) return
+    const timer = window.setTimeout(() => { void loadMoreEntries() }, 0)
+    return () => window.clearTimeout(timer)
+  }, [
+    activeId,
+    galleryNavigationSource,
+    galleryView,
+    loadMoreEntries,
+    navigationCursor,
+    navigationEntries,
+  ])
+
   const galleryEntries = useMemo(
     () => entries.map(librarySummaryToGalleryView),
     [entries],
@@ -88,6 +201,17 @@ export function Gallery() {
   const favoriteKeys = new Set(favorites.map((favorite) => (
     imageLibraryKey(favorite.workspaceId, favorite.filename)
   )))
+
+  const handleLibraryPopupSelect = useCallback((selection: LibraryImageSelection) => {
+    navigationEpochRef.current += 1
+    pageLoadingRef.current = false
+    navigationCursorRef.current = selection.nextCursor
+    setNavigationCursor(selection.nextCursor)
+    setNavigationQuery(selection.query)
+    setNavigationSort(selection.sort)
+    setGalleryEntries(selection.entries, 'library-popup')
+    setGalleryView(selection.view)
+  }, [setGalleryEntries, setGalleryView])
 
   // Auto-scroll to selected thumbnail
   useEffect(() => {
@@ -128,7 +252,13 @@ export function Gallery() {
                   data-filename={entry.filename}
                   className={`${styles.thumb} ${isSelected ? styles.thumbSelected : ''}`}
                   onClick={() => {
-                    setGalleryEntries(galleryEntries)
+                    navigationEpochRef.current += 1
+                    pageLoadingRef.current = false
+                    setGalleryEntries(galleryEntries, 'sidebar-library')
+                    navigationCursorRef.current = nextCursor
+                    setNavigationCursor(nextCursor)
+                    setNavigationQuery('')
+                    setNavigationSort('newest')
                     setGalleryView(librarySummaryToGalleryView(entry))
                   }}
                   title={entry.prompt}
@@ -162,7 +292,10 @@ export function Gallery() {
         </button>
       </div>
       {popupOpen && createPortal(
-        <LibraryPopup onClose={() => setPopupOpen(false)} />,
+        <LibraryPopup
+          onClose={() => setPopupOpen(false)}
+          onSelectImage={handleLibraryPopupSelect}
+        />,
         document.body,
       )}
     </>

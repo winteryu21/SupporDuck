@@ -446,7 +446,7 @@ function BatchOverview({
       const scrollTop = jobViewportRef.current?.scrollTop ?? 0
       setGalleryEntries(galleryEntries.map((entry) => (
         withQueueOrigin(entry, 'batch-overview', scrollTop)
-      )))
+      )), 'queue')
       setGalleryView(withQueueOrigin(view, 'batch-overview', scrollTop))
     }
   }
@@ -815,7 +815,7 @@ function JobViewer({
       const scrollTop = jobViewportRef.current?.scrollTop ?? 0
       setGalleryEntries(galleryEntries.map((entry) => (
         withQueueOrigin(entry, sourceView, scrollTop)
-      )))
+      )), 'queue')
       setGalleryView(withQueueOrigin(view, sourceView, scrollTop))
     }
   }

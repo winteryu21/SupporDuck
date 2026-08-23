@@ -1305,3 +1305,160 @@ test('pages and searches a large Library without loading every image', async ({ 
   await library.getByRole('searchbox', { name: 'Search image prompts' }).fill('Library prompt 249')
   await expect(library.getByRole('button', { name: 'View Library prompt 249' })).toBeVisible()
 })
+
+test('continues sidebar Library navigation beyond its first page', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop-1280x720', 'One viewport covers gallery pagination')
+  const now = Date.now()
+  const history = Array.from({ length: 230 }, (_, index) => {
+    const prompt = `Sidebar image ${index}`
+    const filename = `sidebar-${index}.webp`
+    return {
+      ...imageMetadata,
+      filename,
+      workspaceId: null,
+      createdAt: now - index,
+      userPrompt: prompt,
+      prompt,
+      promptProvenance: {
+        ...imageMetadata.promptProvenance,
+        original: prompt,
+        approved: prompt,
+        sent: prompt,
+      },
+      storedOutput: {
+        ...imageMetadata.storedOutput,
+        filename,
+      },
+    }
+  })
+  const libraryRequests: string[] = []
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/api/library/images') {
+      libraryRequests.push(request.url())
+    }
+  })
+  await mockRuntime(page, { jobs: () => [], history })
+  await page.goto('/')
+
+  await page.getByRole('button', { name: 'Sidebar image 0' }).click()
+  const currentImage = page.getByRole('main').getByRole('img', { name: 'Sidebar image 0' })
+  await expect(currentImage).toBeVisible()
+  await currentImage.evaluate((element) => {
+    for (let index = 0; index < 82; index += 1) {
+      element.dispatchEvent(new WheelEvent('wheel', {
+        bubbles: true,
+        cancelable: true,
+        deltaY: 100,
+      }))
+    }
+  })
+
+  await expect.poll(() => libraryRequests.some((request) => (
+    new URL(request).searchParams.has('cursor')
+  ))).toBe(true)
+  await expect(page.getByRole('button', { name: 'Sidebar image 100' })).toBeAttached()
+
+  const prefetchedImage = page.getByRole('main').getByRole('img', { name: 'Sidebar image 82' })
+  await expect(prefetchedImage).toBeVisible()
+  await prefetchedImage.evaluate((element) => {
+    for (let index = 0; index < 100; index += 1) {
+      element.dispatchEvent(new WheelEvent('wheel', {
+        bubbles: true,
+        cancelable: true,
+        deltaY: 100,
+      }))
+    }
+  })
+  await expect.poll(() => libraryRequests.filter((request) => (
+    new URL(request).searchParams.has('cursor')
+  )).length).toBe(2)
+  await expect(page.getByRole('button', { name: 'Sidebar image 200' })).toBeAttached()
+
+  const secondPrefetchedImage = page.getByRole('main').getByRole('img', { name: 'Sidebar image 182' })
+  await expect(secondPrefetchedImage).toBeVisible()
+  await secondPrefetchedImage.evaluate((element) => {
+    for (let index = 0; index < 24; index += 1) {
+      element.dispatchEvent(new WheelEvent('wheel', {
+        bubbles: true,
+        cancelable: true,
+        deltaY: 100,
+      }))
+    }
+  })
+  await expect(page.getByRole('main').getByText('Sidebar image 206', { exact: true })).toBeVisible()
+})
+
+test('continues navigation within paginated Library search results', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop-1280x720', 'One viewport covers search pagination')
+  const now = Date.now()
+  const history = Array.from({ length: 140 }, (_, index) => {
+    const prompt = `Search sequence ${index}`
+    const filename = `search-sequence-${index}.webp`
+    return {
+      ...imageMetadata,
+      filename,
+      workspaceId: null,
+      createdAt: now - index,
+      userPrompt: prompt,
+      prompt,
+      promptProvenance: {
+        ...imageMetadata.promptProvenance,
+        original: prompt,
+        approved: prompt,
+        sent: prompt,
+      },
+      storedOutput: {
+        ...imageMetadata.storedOutput,
+        filename,
+      },
+    }
+  })
+  await mockRuntime(page, { jobs: () => [], history })
+  await page.goto('/')
+
+  await page.getByRole('button', { name: 'Open Library' }).click()
+  const library = page.getByRole('dialog', { name: 'Library' })
+  const searchResponse = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/library/images' &&
+      url.searchParams.get('query') === 'Search sequence'
+  })
+  await library.getByRole('searchbox', { name: 'Search image prompts' }).fill('Search sequence')
+  await searchResponse
+  await library.getByRole('button', { name: 'View Search sequence 0' }).click()
+
+  const currentImage = page.getByRole('main').getByRole('img', { name: 'Search sequence 0' })
+  await expect(currentImage).toBeVisible()
+  const continuationResponse = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/library/images' &&
+      url.searchParams.get('query') === 'Search sequence' &&
+      url.searchParams.has('cursor')
+  })
+  await currentImage.evaluate((element) => {
+    for (let index = 0; index < 102; index += 1) {
+      element.dispatchEvent(new WheelEvent('wheel', {
+        bubbles: true,
+        cancelable: true,
+        deltaY: 100,
+      }))
+    }
+  })
+  await continuationResponse
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+  }))
+
+  const prefetchedImage = page.getByRole('main').getByRole('img', { name: 'Search sequence 102' })
+  await expect(prefetchedImage).toBeVisible()
+  await prefetchedImage.evaluate((element) => {
+    for (let index = 0; index < 20; index += 1) {
+      element.dispatchEvent(new WheelEvent('wheel', {
+        bubbles: true,
+        cancelable: true,
+        deltaY: 100,
+      }))
+    }
+  })
+  await expect(page.getByRole('main').getByText('Search sequence 122', { exact: true })).toBeVisible()
+})

@@ -16,7 +16,7 @@ import {
 } from '../../stores/useRequestStore.ts'
 import { imageLibraryKey, useLibraryStore } from '../../stores/useLibraryStore.ts'
 import { recipeToComposerRestore } from '../../shared/recipes.ts'
-import type { LibraryIndexState, PromptRecipe } from '../../shared/contracts.ts'
+import type { LibraryIndexState, LibrarySort, PromptRecipe } from '../../shared/contracts.ts'
 import {
   apiLoadLibraryImages,
   getThumbUrl,
@@ -39,6 +39,14 @@ type LibraryListEntry = {
   prompt: string
   resolution: string
   view: GalleryView
+}
+
+export type LibraryImageSelection = {
+  view: GalleryView
+  entries: GalleryView[]
+  nextCursor: string | null
+  query: string
+  sort: LibrarySort
 }
 
 function summaryToListEntry(entry: LibraryImageSummary): LibraryListEntry {
@@ -77,14 +85,18 @@ function modeLabel(mode: string, customized = false): string {
  * Full-screen Library popup with a virtual-scrolling image grid and recipes.
  * Only renders rows visible in the viewport plus a small buffer.
  */
-export function LibraryPopup({ onClose }: { onClose: () => void }) {
+export function LibraryPopup({
+  onClose,
+  onSelectImage,
+}: {
+  onClose: () => void
+  onSelectImage: (selection: LibraryImageSelection) => void
+}) {
   const activeId = useWorkspaceStore((state) => state.activeId)
   const activeWorkspace = useWorkspaceStore((state) => (
     activeId ? state.workspaces.find((workspace) => workspace.id === activeId) : null
   ))
   const galleryView = useRequestStore((state) => state.galleryView)
-  const setGalleryView = useRequestStore((state) => state.setGalleryView)
-  const setGalleryEntries = useRequestStore((state) => state.setGalleryEntries)
   const showNotice = useRequestStore((state) => state.showNotice)
   const favorites = useLibraryStore((state) => state.favorites)
   const recipes = useLibraryStore((state) => state.recipes)
@@ -304,8 +316,13 @@ export function LibraryPopup({ onClose }: { onClose: () => void }) {
   }
 
   const handleSelect = (entry: LibraryListEntry) => {
-    setGalleryEntries(filteredEntries.map((candidate) => candidate.view))
-    setGalleryView(entry.view)
+    onSelectImage({
+      view: entry.view,
+      entries: filteredEntries.map((candidate) => candidate.view),
+      nextCursor: tab === 'all' ? nextCursor : null,
+      query: tab === 'all' ? imageQuery : '',
+      sort,
+    })
     onClose()
   }
 

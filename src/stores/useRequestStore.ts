@@ -58,6 +58,7 @@ export function restoreComposer(
 export type RequestItem = GenerationJob
 export type GenerateParams = Omit<GenerateRequest, 'prompt' | 'workspaceId' | 'requestId'>
 export type QueueSourceView = 'job' | 'batch-overview' | 'batch-run'
+export type GalleryNavigationSource = 'sidebar-library' | 'library-popup' | 'queue'
 
 export type QueueViewRestore = {
   sourceView: QueueSourceView
@@ -106,6 +107,7 @@ type RequestState = {
   selectedBatchId: string | null
   galleryView: GalleryView | null
   galleryEntries: GalleryView[]
+  galleryNavigationSource: GalleryNavigationSource | null
   queueViewRestore: QueueViewRestore | null
   syncing: boolean
   syncError: string | null
@@ -133,7 +135,7 @@ type RequestState = {
   dismissRequest: (id: string) => Promise<void>
   dismissBatch: (id: string) => Promise<void>
   setGalleryView: (view: GalleryView | null) => void
-  setGalleryEntries: (entries: GalleryView[]) => void
+  setGalleryEntries: (entries: GalleryView[], source: GalleryNavigationSource) => void
   navigateGallery: (delta: number) => void
   returnFromGallery: () => void
   clearQueueViewRestore: () => void
@@ -486,6 +488,7 @@ export const useRequestStore = create<RequestState>((set, get) => ({
   selectedBatchId: null,
   galleryView: null,
   galleryEntries: [],
+  galleryNavigationSource: null,
   queueViewRestore: null,
   syncing: true,
   syncError: null,
@@ -507,6 +510,7 @@ export const useRequestStore = create<RequestState>((set, get) => ({
       selectedBatchId: null,
       galleryView: null,
       galleryEntries: [],
+      galleryNavigationSource: null,
       queueViewRestore: null,
       syncing: true,
       syncError: null,
@@ -761,7 +765,10 @@ export const useRequestStore = create<RequestState>((set, get) => ({
     selectionLoading: false,
     queueViewRestore: null,
   }),
-  setGalleryEntries: (entries) => set({ galleryEntries: entries }),
+  setGalleryEntries: (entries, source) => set({
+    galleryEntries: entries,
+    galleryNavigationSource: source,
+  }),
 
   navigateGallery: (delta) => {
     const { galleryView, galleryEntries } = get()
@@ -782,6 +789,7 @@ export const useRequestStore = create<RequestState>((set, get) => ({
     set({
       galleryView: null,
       galleryEntries: [],
+      galleryNavigationSource: null,
       selectedId: restore.sourceBatchId ? null : restore.sourceJobId,
       selectedBatchId: restore.sourceBatchId,
       selectionLoading: false,
