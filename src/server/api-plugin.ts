@@ -17,6 +17,7 @@ import {
   type ErrorResponse,
   type HealthResponse,
   type JobsResponse,
+  type LibraryIndexState,
   type NormalizedGenerateRequest,
 } from '../shared/contracts.ts'
 import {
@@ -31,6 +32,7 @@ import {
 import { GenerationService } from './generation-service.ts'
 import { JobRepository, type LegacyJobImport } from './job-repository.ts'
 import { JobRunner } from './job-runner.ts'
+import { LibraryIndexer } from './library-indexer.ts'
 import {
   ensureOAuthReady,
   getOAuthModels,
@@ -341,6 +343,7 @@ export type ApiRouteOptions = {
   capabilities?: () => Promise<CapabilitiesResponse>
   imageExists?: (path: string) => boolean
   loadImageMetadata?: (workspaceId: string | null, filename: string) => Promise<ImageMeta | null>
+  libraryIndexState?: () => LibraryIndexState
 }
 
 export async function handleApiRoute(
@@ -740,6 +743,38 @@ export async function handleApiRoute(
     return true
   }
 
+  if (method === 'GET' && url.pathname === '/api/library/images') {
+    const workspaceId = url.searchParams.get('workspaceId') || null
+    if (!isWorkspaceId(workspaceId)) {
+      throw new HttpError(400, 'INVALID_WORKSPACE', 'Invalid workspaceId')
+    }
+    const parsed = z.object({
+      limit: z.coerce.number().int().min(1).max(200).default(100),
+      cursor: z.string().regex(/^\d+:\d+$/).optional(),
+      sort: z.enum(['newest', 'oldest']).default('newest'),
+      query: z.string().max(1_000).default(''),
+    }).safeParse({
+      limit: url.searchParams.get('limit') ?? undefined,
+      cursor: url.searchParams.get('cursor') ?? undefined,
+      sort: url.searchParams.get('sort') ?? undefined,
+      query: url.searchParams.get('query') ?? undefined,
+    })
+    if (!parsed.success) {
+      throw new HttpError(400, 'INVALID_LIBRARY_QUERY', 'Library query is invalid')
+    }
+    const page = repository.listLibraryImages({ workspaceId, ...parsed.data })
+    const reportedIndex = options.libraryIndexState?.()
+    const index = reportedIndex?.status === 'indexing'
+      ? {
+          ...reportedIndex,
+          indexed: Math.max(reportedIndex.indexed, page.total),
+          total: Math.max(reportedIndex.total, page.total),
+        }
+      : { status: 'ready' as const, indexed: page.total, total: page.total }
+    json(res, 200, { ...page, index })
+    return true
+  }
+
   if (method === 'GET' && url.pathname === '/api/history') {
     const workspaceId = url.searchParams.get('workspaceId') || null
     if (!isWorkspaceId(workspaceId)) {
@@ -760,6 +795,7 @@ export function apiPlugin(): Plugin {
     configureServer(server) {
       const repository = new JobRepository()
       const generation = new GenerationService()
+      const libraryIndexer = new LibraryIndexer(repository)
       const runner = new JobRunner(
         repository,
         (item, signal) => generation.execute(item, signal),
@@ -767,7 +803,7 @@ export function apiPlugin(): Plugin {
       )
       runner.start()
       void startOAuthProxy(OAUTH_PROXY_PORT)
-      void migrateExistingThumbnails()
+      void migrateExistingThumbnails().finally(() => { void libraryIndexer.start() })
 
       server.middlewares.use('/images', (req: IncomingMessage, res: ServerResponse, next) => {
         if (req.method !== 'GET') return next()
@@ -780,7 +816,9 @@ export function apiPlugin(): Plugin {
 
       server.middlewares.use((req: IncomingMessage, res: ServerResponse, next) => {
         if (!(req.url ?? '').startsWith('/api/')) return next()
-        void handleApiRoute(req, res, repository, runner)
+        void handleApiRoute(req, res, repository, runner, {
+          libraryIndexState: () => libraryIndexer.getState(),
+        })
           .then((handled) => {
             if (!handled) next()
           })
@@ -792,6 +830,7 @@ export function apiPlugin(): Plugin {
         if (cleanedUp) return
         cleanedUp = true
         await runner.stop()
+        await libraryIndexer.stop()
         repository.close()
         await stopOAuthProxy()
       }

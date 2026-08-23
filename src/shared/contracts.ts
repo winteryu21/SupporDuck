@@ -206,6 +206,44 @@ export type GeneratedImage = {
   warningCodes: string[]
 }
 
+export type LibrarySort = 'newest' | 'oldest'
+
+/** Compact, queryable image data used by Library lists and navigation. */
+export type LibraryImageSummary = {
+  filename: string
+  workspaceId: string | null
+  createdAt: number
+  prompt: string
+  revisedPrompt: string | null
+  promptMode: PromptMode
+  orchestratorModel: string | null
+  quality: 'auto' | 'low' | 'medium' | 'high'
+  requestedSize: string
+  format: ImageFormat
+  moderation: ModerationLevel
+  background: 'auto' | 'opaque'
+  encodingQuality: number | null
+  actualWidth: number | null
+  actualHeight: number | null
+  warningCodes: string[]
+  referenceCount: number
+  useWebSearch: boolean
+  additionalOrchestratorInstructions: string | null
+}
+
+export type LibraryIndexState = {
+  status: 'indexing' | 'ready'
+  indexed: number
+  total: number
+}
+
+export type LibraryImagesResponse = {
+  entries: LibraryImageSummary[]
+  nextCursor: string | null
+  total: number
+  index: LibraryIndexState
+}
+
 export type GenerationJobItem = {
   id: string
   index: number

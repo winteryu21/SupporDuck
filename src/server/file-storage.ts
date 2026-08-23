@@ -131,6 +131,11 @@ export type SaveImageOpts = {
   webSearchSources: WebSearchSource[]
 }
 
+export type StoredImageMetadataKey = {
+  workspaceId: string | null
+  filename: string
+}
+
 function normalizeFormat(format: string | undefined): ImageFormat | null {
   if (format === 'png' || format === 'webp') return format
   if (format === 'jpeg' || format === 'jpg') return 'jpeg'
@@ -541,6 +546,45 @@ export async function loadImageMetadata(
     }
   }
   return null
+}
+
+/** List sidecar-backed images without parsing every metadata document. */
+export async function listStoredImageMetadataKeys(): Promise<StoredImageMetadataKey[]> {
+  let workspaceEntries
+  try {
+    workspaceEntries = await readdir(BASE_DIR, { withFileTypes: true })
+  } catch {
+    return []
+  }
+
+  const keys = new Map<string, StoredImageMetadataKey>()
+  for (const workspaceEntry of workspaceEntries) {
+    if (!workspaceEntry.isDirectory()) continue
+    if (workspaceEntry.name !== '_scratchpad' && !/^[A-Za-z0-9_-]+$/.test(workspaceEntry.name)) {
+      continue
+    }
+    const workspaceId = workspaceEntry.name === '_scratchpad' ? null : workspaceEntry.name
+    const dir = join(BASE_DIR, workspaceEntry.name)
+    const metadataDirectories = [join(dir, META_SUBDIR), dir]
+
+    for (const metadataDir of metadataDirectories) {
+      let files: string[]
+      try {
+        files = await readdir(metadataDir)
+      } catch {
+        continue
+      }
+      for (const file of files) {
+        if (!file.endsWith('.json')) continue
+        const filename = file.slice(0, -'.json'.length)
+        if (basename(filename) !== filename || !/\.(png|jpe?g|webp)$/i.test(filename)) continue
+        const key = `${workspaceId ?? ''}\u0000${filename}`
+        keys.set(key, { workspaceId, filename })
+      }
+    }
+  }
+
+  return [...keys.values()].sort((left, right) => right.filename.localeCompare(left.filename))
 }
 
 /**

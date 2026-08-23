@@ -5,6 +5,7 @@ import {
   generateRequestSchema,
   type CapabilitiesResponse,
   type GeneratedImage,
+  type LibraryImageSummary,
 } from '../shared/contracts.ts'
 import { buildCapabilities, handleApiRoute, type ApiRouteOptions } from './api-plugin.ts'
 import type { ImageMeta } from './file-storage.ts'
@@ -384,6 +385,54 @@ describe('durable job API', () => {
       body: JSON.stringify({ maxConcurrent: 129 }),
     })
     expect(invalid.status).toBe(400)
+  })
+
+  it('serves compact Library pages with search and index progress', async () => {
+    const baseUrl = await startApi({
+      libraryIndexState: () => ({ status: 'indexing', indexed: 2, total: 10 }),
+    })
+    const image = (filename: string, createdAt: number, prompt: string): LibraryImageSummary => ({
+      filename,
+      workspaceId: 'ws_library',
+      createdAt,
+      prompt,
+      revisedPrompt: null,
+      promptMode: 'preserve',
+      orchestratorModel: 'gpt-5.6-terra',
+      quality: 'high',
+      requestedSize: '1024x1232',
+      format: 'png',
+      moderation: 'low',
+      background: 'auto',
+      encodingQuality: null,
+      actualWidth: 1024,
+      actualHeight: 1536,
+      warningCodes: ['OUTPUT_SIZE_MISMATCH'],
+      referenceCount: 0,
+      useWebSearch: false,
+      additionalOrchestratorInstructions: null,
+    })
+    repository!.upsertLibraryImages([
+      image('newest.png', 300, 'Distinctive copper sculpture'),
+      image('older.png', 200, 'A quiet landscape'),
+    ])
+
+    const response = await fetch(
+      `${baseUrl}/api/library/images?workspaceId=ws_library&limit=1&query=COPPER`,
+    )
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toMatchObject({
+      total: 1,
+      nextCursor: null,
+      entries: [expect.objectContaining({ filename: 'newest.png' })],
+      index: { status: 'indexing', indexed: 2, total: 10 },
+    })
+
+    const invalid = await fetch(
+      `${baseUrl}/api/library/images?workspaceId=ws_library&cursor=not-a-cursor`,
+    )
+    expect(invalid.status).toBe(400)
+    await expect(invalid.json()).resolves.toMatchObject({ code: 'INVALID_LIBRARY_QUERY' })
   })
 
   it('stores favorites and reusable prompt recipes through the library API', async () => {

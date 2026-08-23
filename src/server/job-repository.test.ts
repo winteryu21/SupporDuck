@@ -6,6 +6,7 @@ import { join } from 'path'
 import {
   generateRequestSchema,
   type GeneratedImage,
+  type LibraryImageSummary,
   type NormalizedCreatePromptRecipe,
 } from '../shared/contracts.ts'
 import { JobRepository } from './job-repository.ts'
@@ -33,6 +34,35 @@ function image(filename: string): GeneratedImage {
     format: 'png',
     requestedSize: '1024x1024',
     warningCodes: [],
+  }
+}
+
+function libraryImage(
+  filename: string,
+  createdAt: number,
+  overrides: Partial<LibraryImageSummary> = {},
+): LibraryImageSummary {
+  return {
+    filename,
+    workspaceId: 'ws_library',
+    createdAt,
+    prompt: `Prompt for ${filename}`,
+    revisedPrompt: null,
+    promptMode: 'preserve',
+    orchestratorModel: 'gpt-5.6-terra',
+    quality: 'high',
+    requestedSize: '1024x1232',
+    format: 'png',
+    moderation: 'low',
+    background: 'auto',
+    encodingQuality: null,
+    actualWidth: 1024,
+    actualHeight: 1536,
+    warningCodes: ['OUTPUT_SIZE_MISMATCH'],
+    referenceCount: 0,
+    useWebSearch: false,
+    additionalOrchestratorInstructions: null,
+    ...overrides,
   }
 }
 
@@ -433,6 +463,58 @@ describe('JobRepository', () => {
     expect(repository.listImageFavorites()).toEqual([
       expect.objectContaining({ workspaceId: 'ws_library', filename: 'workspace.webp' }),
     ])
+    repository.close()
+  })
+
+  it('indexes a generated image in the same completion transaction', () => {
+    const repository = new JobRepository(':memory:')
+    const job = repository.createJob(request({
+      workspaceId: 'ws_library',
+      n: 1,
+      additionalOrchestratorInstructions: 'Keep the original composition.',
+    }), { id: 'job_library_completion' })
+    const claim = repository.claimNextItem(null)
+    repository.completeItem(claim!.itemId, image('1787000000000_result.png'))
+
+    expect(repository.getJob(job.id)?.status).toBe('completed')
+    expect(repository.listLibraryImages({ workspaceId: 'ws_library' })).toMatchObject({
+      total: 1,
+      nextCursor: null,
+      entries: [expect.objectContaining({
+        filename: '1787000000000_result.png',
+        prompt: 'A test image',
+        additionalOrchestratorInstructions: 'Keep the original composition.',
+      })],
+    })
+    repository.close()
+  })
+
+  it('paginates and searches compact Library rows without cursor gaps', () => {
+    const repository = new JobRepository(':memory:')
+    repository.upsertLibraryImages([
+      libraryImage('same-time-a.png', 300),
+      libraryImage('same-time-b.png', 300, { prompt: 'Distinctive copper sculpture' }),
+      libraryImage('older.png', 200),
+      libraryImage('oldest.png', 100),
+    ])
+
+    const first = repository.listLibraryImages({ workspaceId: 'ws_library', limit: 2 })
+    expect(first.entries.map((entry) => entry.filename)).toEqual(['same-time-b.png', 'same-time-a.png'])
+    expect(first.nextCursor).not.toBeNull()
+
+    const second = repository.listLibraryImages({
+      workspaceId: 'ws_library',
+      limit: 2,
+      cursor: first.nextCursor,
+    })
+    expect(second.entries.map((entry) => entry.filename)).toEqual(['older.png', 'oldest.png'])
+    expect(second.nextCursor).toBeNull()
+
+    const search = repository.listLibraryImages({ workspaceId: 'ws_library', query: 'COPPER' })
+    expect(search).toMatchObject({
+      total: 1,
+      entries: [expect.objectContaining({ filename: 'same-time-b.png' })],
+    })
     repository.close()
   })
 

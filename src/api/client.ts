@@ -10,6 +10,8 @@ import type {
   ImageFavorite,
   ImageFormat,
   JobsResponse,
+  LibraryImagesResponse,
+  LibrarySort,
   PromptRecipe,
   PromptMode,
   RequestGroupPageResponse,
@@ -28,6 +30,9 @@ export type {
   HealthResponse,
   ImageFavorite,
   JobsResponse,
+  LibraryImageSummary,
+  LibraryImagesResponse,
+  LibrarySort,
   PromptRecipe,
   RequestGroupPageResponse,
   RequestGroupsResponse,
@@ -374,6 +379,23 @@ export async function apiLoadHistory(workspaceId: string | null): Promise<Histor
   const query = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ''
   const data = await requestJson<{ entries: HistoryEntry[] }>(`/api/history${query}`)
   return data.entries
+}
+
+/** Load a compact, cursor-based Library page without reading every sidecar. */
+export function apiLoadLibraryImages(options: {
+  workspaceId: string | null
+  cursor?: string | null
+  limit?: number
+  sort?: LibrarySort
+  query?: string
+}): Promise<LibraryImagesResponse> {
+  const query = new URLSearchParams()
+  if (options.workspaceId) query.set('workspaceId', options.workspaceId)
+  if (options.cursor) query.set('cursor', options.cursor)
+  if (options.limit) query.set('limit', String(options.limit))
+  if (options.sort) query.set('sort', options.sort)
+  if (options.query) query.set('query', options.query)
+  return requestJson(`/api/library/images?${query.toString()}`)
 }
 
 /** Get the URL for a generated image served from local storage. */

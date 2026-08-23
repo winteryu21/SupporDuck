@@ -19,6 +19,9 @@ import {
   type GenerationJob,
   type GenerationJobItem,
   type ImageFavorite,
+  type LibraryImageSummary,
+  type LibraryImagesResponse,
+  type LibrarySort,
   type JobProgress,
   type JobStatus,
   type NormalizedCreatePromptRecipe,
@@ -103,6 +106,31 @@ type RecipeRow = {
   created_at: number
   updated_at: number
 }
+
+type LibraryImageRow = {
+  id: number
+  workspace_id: string
+  filename: string
+  created_at: number
+  prompt: string
+  revised_prompt: string | null
+  prompt_mode: PromptMode
+  orchestrator_model: string | null
+  quality: LibraryImageSummary['quality']
+  requested_size: string
+  format: LibraryImageSummary['format']
+  moderation: LibraryImageSummary['moderation']
+  background: LibraryImageSummary['background']
+  encoding_quality: number | null
+  actual_width: number | null
+  actual_height: number | null
+  warning_codes_json: string
+  reference_count: number
+  use_web_search: number
+  additional_orchestrator_instructions: string | null
+}
+
+export type LibraryImagePage = Omit<LibraryImagesResponse, 'index'>
 
 export type ClaimedJobItem = {
   jobId: string
@@ -377,6 +405,83 @@ function parseImage(raw: string | null): GeneratedImage | null {
   return raw ? JSON.parse(raw) as GeneratedImage : null
 }
 
+function libraryCursor(row: Pick<LibraryImageRow, 'created_at' | 'id'>): string {
+  return `${row.created_at}:${row.id}`
+}
+
+function parseLibraryCursor(cursor: string): { createdAt: number; id: number } {
+  const match = /^(\d+):(\d+)$/.exec(cursor)
+  if (!match) throw new RangeError('Invalid Library cursor')
+  const createdAt = Number(match[1])
+  const id = Number(match[2])
+  if (!Number.isSafeInteger(createdAt) || !Number.isSafeInteger(id)) {
+    throw new RangeError('Invalid Library cursor')
+  }
+  return { createdAt, id }
+}
+
+function toLibraryImageSummary(row: LibraryImageRow): LibraryImageSummary {
+  let warningCodes: string[] = []
+  try {
+    const parsed = JSON.parse(row.warning_codes_json) as unknown
+    if (Array.isArray(parsed)) warningCodes = parsed.filter((value): value is string => typeof value === 'string')
+  } catch {
+    // A damaged warning list must not hide an otherwise valid image.
+  }
+  return {
+    filename: row.filename,
+    workspaceId: row.workspace_id || null,
+    createdAt: row.created_at,
+    prompt: row.prompt,
+    revisedPrompt: row.revised_prompt,
+    promptMode: row.prompt_mode,
+    orchestratorModel: row.orchestrator_model,
+    quality: row.quality,
+    requestedSize: row.requested_size,
+    format: row.format,
+    moderation: row.moderation,
+    background: row.background,
+    encodingQuality: row.encoding_quality,
+    actualWidth: row.actual_width,
+    actualHeight: row.actual_height,
+    warningCodes,
+    referenceCount: row.reference_count,
+    useWebSearch: row.use_web_search === 1,
+    additionalOrchestratorInstructions: row.additional_orchestrator_instructions,
+  }
+}
+
+function completedImageSummary(
+  request: NormalizedGenerateRequest,
+  image: GeneratedImage,
+  fallbackCreatedAt: number,
+): LibraryImageSummary {
+  const filenameCreatedAt = Number(image.filename.split('_', 1)[0])
+  return {
+    filename: image.filename,
+    workspaceId: request.workspaceId,
+    createdAt: Number.isFinite(filenameCreatedAt) && filenameCreatedAt > 0
+      ? filenameCreatedAt
+      : fallbackCreatedAt,
+    prompt: request.prompt,
+    revisedPrompt: image.revisedPrompt,
+    promptMode: request.promptMode,
+    orchestratorModel: request.promptMode === 'direct' ? null : request.orchestratorModel,
+    quality: request.quality,
+    requestedSize: image.requestedSize,
+    format: image.format ?? request.format,
+    moderation: request.moderation,
+    background: request.background,
+    encodingQuality: request.encodingQuality ?? null,
+    actualWidth: image.width,
+    actualHeight: image.height,
+    warningCodes: image.warningCodes,
+    referenceCount: request.references.length,
+    useWebSearch: request.useWebSearch,
+    additionalOrchestratorInstructions: request.additionalOrchestratorInstructions ?? null,
+  }
+}
+
 function toPublicRequest(request: NormalizedGenerateRequest): PublicGenerateRequest {
   const { references, ...rest } = request
   return { ...rest, referenceCount: references.length }
@@ -480,6 +585,31 @@ export class JobRepository {
         updated_at INTEGER NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS library_images (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace_id TEXT NOT NULL,
+        filename TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        prompt TEXT NOT NULL,
+        revised_prompt TEXT,
+        prompt_mode TEXT NOT NULL,
+        orchestrator_model TEXT,
+        quality TEXT NOT NULL,
+        requested_size TEXT NOT NULL,
+        format TEXT NOT NULL,
+        moderation TEXT NOT NULL,
+        background TEXT NOT NULL,
+        encoding_quality INTEGER,
+        actual_width INTEGER,
+        actual_height INTEGER,
+        warning_codes_json TEXT NOT NULL,
+        reference_count INTEGER NOT NULL,
+        use_web_search INTEGER NOT NULL,
+        additional_orchestrator_instructions TEXT,
+        indexed_at INTEGER NOT NULL,
+        UNIQUE(workspace_id, filename)
+      );
+
       CREATE INDEX IF NOT EXISTS idx_jobs_workspace_created
         ON jobs(workspace_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_jobs_workspace_status
@@ -490,6 +620,8 @@ export class JobRepository {
         ON image_favorites(favorited_at DESC);
       CREATE INDEX IF NOT EXISTS idx_prompt_recipes_recent
         ON prompt_recipes(updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_library_images_workspace_newest
+        ON library_images(workspace_id, created_at DESC, id DESC);
     `)
 
     const jobColumns = this.db.prepare('PRAGMA table_info(jobs)').all() as Array<{ name: string }>
@@ -606,6 +738,71 @@ export class JobRepository {
       ON CONFLICT(workspace_id, filename) DO UPDATE SET favorited_at = excluded.favorited_at
     `).run({ workspaceId: key, filename, favoritedAt })
     return { workspaceId, filename, favoritedAt }
+  }
+
+  listLibraryImageKeys(): Set<string> {
+    const rows = this.db.prepare<[], Pick<LibraryImageRow, 'workspace_id' | 'filename'>>(`
+      SELECT workspace_id, filename FROM library_images
+    `).all()
+    return new Set(rows.map((row) => `${row.workspace_id}\u0000${row.filename}`))
+  }
+
+  upsertLibraryImages(entries: LibraryImageSummary[]): void {
+    if (entries.length === 0) return
+    const insert = this.db.transaction((images: LibraryImageSummary[]) => {
+      for (const image of images) this.writeLibraryImage(image)
+    })
+    insert(entries)
+  }
+
+  listLibraryImages(options: {
+    workspaceId: string | null
+    cursor?: string | null
+    limit?: number
+    sort?: LibrarySort
+    query?: string
+  }): LibraryImagePage {
+    const limit = Math.min(200, Math.max(1, Math.trunc(options.limit ?? 100)))
+    const sort = options.sort ?? 'newest'
+    const params: Record<string, string | number> = {
+      workspaceId: options.workspaceId ?? '',
+      limit: limit + 1,
+    }
+    const filters = ['workspace_id = @workspaceId']
+    const trimmedQuery = options.query?.trim().toLocaleLowerCase() ?? ''
+    if (trimmedQuery) {
+      filters.push(`(
+        instr(lower(prompt), @query) > 0 OR
+        instr(lower(COALESCE(revised_prompt, '')), @query) > 0
+      )`)
+      params.query = trimmedQuery
+    }
+    const countFilters = [...filters]
+    if (options.cursor) {
+      const cursor = parseLibraryCursor(options.cursor)
+      params.cursorCreatedAt = cursor.createdAt
+      params.cursorId = cursor.id
+      filters.push(sort === 'newest'
+        ? '(created_at < @cursorCreatedAt OR (created_at = @cursorCreatedAt AND id < @cursorId))'
+        : '(created_at > @cursorCreatedAt OR (created_at = @cursorCreatedAt AND id > @cursorId))')
+    }
+    const direction = sort === 'newest' ? 'DESC' : 'ASC'
+    const rows = this.db.prepare(`
+      SELECT * FROM library_images
+      WHERE ${filters.join(' AND ')}
+      ORDER BY created_at ${direction}, id ${direction}
+      LIMIT @limit
+    `).all(params) as LibraryImageRow[]
+    const page = rows.slice(0, limit)
+    const count = this.db.prepare(`
+      SELECT COUNT(*) AS total FROM library_images
+      WHERE ${countFilters.join(' AND ')}
+    `).get(params) as { total: number }
+    return {
+      entries: page.map(toLibraryImageSummary),
+      nextCursor: rows.length > limit && page.length > 0 ? libraryCursor(page[page.length - 1]) : null,
+      total: count.total,
+    }
   }
 
   listPromptRecipes(): PromptRecipe[] {
@@ -1103,14 +1300,18 @@ export class JobRepository {
       ? classifyPromptIntegrity(request.approvedPrompt, image.revisedPrompt)
       : null
 
-    this.db.prepare(`
-      UPDATE job_items
-      SET status = 'completed', image_json = @imageJson, error = NULL, error_code = NULL,
-          prompt_integrity = @promptIntegrity, retryable = 0, next_retry_at = NULL,
-          completed_at = @now, updated_at = @now
-      WHERE id = @itemId
-    `).run({ itemId, imageJson: JSON.stringify(image), promptIntegrity, now })
-    this.recalculateJob(row.job_id, now)
+    const complete = this.db.transaction(() => {
+      this.db.prepare(`
+        UPDATE job_items
+        SET status = 'completed', image_json = @imageJson, error = NULL, error_code = NULL,
+            prompt_integrity = @promptIntegrity, retryable = 0, next_retry_at = NULL,
+            completed_at = @now, updated_at = @now
+        WHERE id = @itemId
+      `).run({ itemId, imageJson: JSON.stringify(image), promptIntegrity, now })
+      this.writeLibraryImage(completedImageSummary(request, image, now))
+      this.recalculateJob(row.job_id, now)
+    })
+    complete()
   }
 
   failItem(itemId: string, failure: ItemFailure, nextRetryAt: number | null): void {
@@ -1321,6 +1522,62 @@ export class JobRepository {
       error: failedRow?.error ?? null,
       errorCode: failedRow?.error_code ?? null,
       now,
+    })
+  }
+
+  private writeLibraryImage(image: LibraryImageSummary): void {
+    this.db.prepare(`
+      INSERT INTO library_images (
+        workspace_id, filename, created_at, prompt, revised_prompt, prompt_mode,
+        orchestrator_model, quality, requested_size, format, moderation, background,
+        encoding_quality, actual_width, actual_height, warning_codes_json, reference_count,
+        use_web_search, additional_orchestrator_instructions, indexed_at
+      ) VALUES (
+        @workspaceId, @filename, @createdAt, @prompt, @revisedPrompt, @promptMode,
+        @orchestratorModel, @quality, @requestedSize, @format, @moderation, @background,
+        @encodingQuality, @actualWidth, @actualHeight, @warningCodesJson, @referenceCount,
+        @useWebSearch, @additionalOrchestratorInstructions, @indexedAt
+      )
+      ON CONFLICT(workspace_id, filename) DO UPDATE SET
+        created_at = excluded.created_at,
+        prompt = excluded.prompt,
+        revised_prompt = excluded.revised_prompt,
+        prompt_mode = excluded.prompt_mode,
+        orchestrator_model = excluded.orchestrator_model,
+        quality = excluded.quality,
+        requested_size = excluded.requested_size,
+        format = excluded.format,
+        moderation = excluded.moderation,
+        background = excluded.background,
+        encoding_quality = excluded.encoding_quality,
+        actual_width = excluded.actual_width,
+        actual_height = excluded.actual_height,
+        warning_codes_json = excluded.warning_codes_json,
+        reference_count = excluded.reference_count,
+        use_web_search = excluded.use_web_search,
+        additional_orchestrator_instructions = excluded.additional_orchestrator_instructions,
+        indexed_at = excluded.indexed_at
+    `).run({
+      workspaceId: image.workspaceId ?? '',
+      filename: image.filename,
+      createdAt: image.createdAt,
+      prompt: image.prompt,
+      revisedPrompt: image.revisedPrompt,
+      promptMode: image.promptMode,
+      orchestratorModel: image.orchestratorModel,
+      quality: image.quality,
+      requestedSize: image.requestedSize,
+      format: image.format,
+      moderation: image.moderation,
+      background: image.background,
+      encodingQuality: image.encodingQuality,
+      actualWidth: image.actualWidth,
+      actualHeight: image.actualHeight,
+      warningCodesJson: JSON.stringify(image.warningCodes),
+      referenceCount: image.referenceCount,
+      useWebSearch: image.useWebSearch ? 1 : 0,
+      additionalOrchestratorInstructions: image.additionalOrchestratorInstructions,
+      indexedAt: Date.now(),
     })
   }
 
