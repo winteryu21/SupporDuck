@@ -2,10 +2,12 @@ import { create } from 'zustand'
 import {
   apiCreatePromptRecipe,
   apiDeletePromptRecipe,
+  apiDeleteStoredImage,
   apiLoadFavorites,
   apiLoadPromptRecipes,
   apiSetImageFavorite,
   type CreatePromptRecipe,
+  type DeleteStoredImageResponse,
   type FavoriteImage,
   type PromptRecipe,
 } from '../api/client.ts'
@@ -20,9 +22,14 @@ type LibraryState = {
   initialized: boolean
   loading: boolean
   error: string | null
+  imageRevision: number
   pendingFavorites: Record<string, true>
   initialize: () => Promise<void>
   toggleFavorite: (workspaceId: string | null, filename: string) => Promise<boolean>
+  deleteImage: (
+    workspaceId: string | null,
+    filename: string,
+  ) => Promise<DeleteStoredImageResponse>
   createRecipe: (input: CreatePromptRecipe) => Promise<PromptRecipe>
   deleteRecipe: (id: string) => Promise<void>
 }
@@ -39,6 +46,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   initialized: false,
   loading: false,
   error: null,
+  imageRevision: 0,
   pendingFavorites: {},
 
   initialize: async () => {
@@ -84,6 +92,24 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         delete pendingFavorites[key]
         return { pendingFavorites }
       })
+    }
+  },
+
+  deleteImage: async (workspaceId, filename) => {
+    try {
+      const result = await apiDeleteStoredImage(workspaceId, filename)
+      const key = imageLibraryKey(workspaceId, filename)
+      set((state) => ({
+        favorites: state.favorites.filter((favorite) => (
+          imageLibraryKey(favorite.workspaceId, favorite.filename) !== key
+        )),
+        error: null,
+        imageRevision: state.imageRevision + 1,
+      }))
+      return result
+    } catch (error) {
+      set({ error: errorMessage(error, 'Failed to delete image') })
+      throw error
     }
   },
 

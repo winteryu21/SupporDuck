@@ -509,6 +509,51 @@ describe('JobRepository', () => {
     repository.close()
   })
 
+  it('tombstones deleted images without changing completed request progress', () => {
+    const repository = new JobRepository(':memory:')
+    const filename = '1787000000001_deleted.png'
+    const job = repository.createJob(request({
+      workspaceId: 'ws_library',
+      n: 1,
+    }), { id: 'job_deleted_artifact' })
+    const claim = repository.claimNextItem(null)
+    repository.completeItem(claim!.itemId, image(filename))
+    repository.setImageFavorite('ws_library', filename, true)
+
+    const deletion = repository.markImageDeleted('ws_library', filename)
+    const deletedJob = repository.getJob(job.id)
+    expect(deletion).toMatchObject({
+      workspaceId: 'ws_library',
+      filename,
+      affectedJobIds: [job.id],
+      cleanupPending: true,
+    })
+    expect(deletedJob).toMatchObject({
+      status: 'completed',
+      outcome: 'full',
+      progress: { total: 1, succeeded: 1, failed: 0 },
+      images: [],
+      items: [expect.objectContaining({
+        status: 'completed',
+        image: expect.objectContaining({ filename }),
+        imageDeletedAt: deletion.deletedAt,
+      })],
+    })
+    expect(repository.listLibraryImages({ workspaceId: 'ws_library' }).total).toBe(0)
+    expect(repository.listImageFavorites()).toEqual([])
+    expect(repository.listPendingImageDeletions()).toEqual([expect.objectContaining({ filename })])
+
+    repository.upsertLibraryImages([libraryImage(filename, Date.now())])
+    expect(repository.listLibraryImages({ workspaceId: 'ws_library' }).total).toBe(0)
+    expect(repository.markImageDeleted('ws_library', filename).deletedAt).toBe(deletion.deletedAt)
+
+    repository.finishImageCleanup('ws_library', filename, null)
+    expect(repository.listPendingImageDeletions()).toEqual([])
+    expect(repository.isImageDeleted('ws_library', filename)).toBe(true)
+    expect(repository.hasImageArtifact('ws_library', filename)).toBe(true)
+    repository.close()
+  })
+
   it('paginates and searches compact Library rows without cursor gaps', () => {
     const repository = new JobRepository(':memory:')
     repository.upsertLibraryImages([

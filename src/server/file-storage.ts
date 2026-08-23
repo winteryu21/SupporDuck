@@ -15,8 +15,8 @@ const pendingMetadataEnrichments = new Set<string>()
 /**
  * Get the storage directory for a workspace (or scratchpad).
  */
-function getWorkspaceDir(workspaceId: string | null): string {
-  return join(BASE_DIR, workspaceId ?? '_scratchpad')
+function getWorkspaceDir(workspaceId: string | null, baseDir = BASE_DIR): string {
+  return join(baseDir, workspaceId ?? '_scratchpad')
 }
 
 export type ImageMeta = {
@@ -608,6 +608,47 @@ export function getMetaPath(workspaceId: string | null, filename: string): strin
 export function getThumbPath(workspaceId: string | null, filename: string): string {
   const dir = getWorkspaceDir(workspaceId)
   return join(dir, THUMB_SUBDIR, getThumbFilename(filename))
+}
+
+/** Permanently remove a stored image and every current or legacy companion file. */
+export async function deleteGeneratedImageFiles(
+  workspaceId: string | null,
+  filename: string,
+  baseDir = BASE_DIR,
+): Promise<void> {
+  if (workspaceId !== null && !/^[A-Za-z0-9_-]+$/.test(workspaceId)) {
+    throw new Error('Invalid workspace ID.')
+  }
+  if (
+    basename(filename) !== filename ||
+    filename === '.' ||
+    filename === '..' ||
+    !/\.(png|jpe?g|webp)$/i.test(filename)
+  ) {
+    throw new Error('Invalid image filename.')
+  }
+
+  const dir = getWorkspaceDir(workspaceId, baseDir)
+  const thumbFilename = getThumbFilename(filename)
+  const paths = [
+    join(dir, filename),
+    join(dir, META_SUBDIR, `${filename}.json`),
+    join(dir, `${filename}.json`),
+    join(dir, THUMB_SUBDIR, thumbFilename),
+    join(dir, thumbFilename),
+  ]
+  const failures: string[] = []
+  await Promise.all(paths.map(async (path) => {
+    try {
+      await unlink(path)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      failures.push(`${path}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }))
+  if (failures.length > 0) {
+    throw new Error(`Failed to delete one or more image files: ${failures.join('; ')}`)
+  }
 }
 
 /**

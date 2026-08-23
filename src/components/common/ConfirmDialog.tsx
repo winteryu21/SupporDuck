@@ -5,16 +5,17 @@ type ConfirmDialogProps = {
   title: string
   message: string
   confirmLabel: string
-  cancelLabel: string
+  cancelLabel?: string
   onConfirm: () => void
-  onCancel: () => void
+  onCancel?: () => void
   onClose: () => void
+  disabled?: boolean
 }
 
 /**
- * Modal confirmation dialog with three action buttons:
+ * Modal confirmation dialog with two or three action buttons:
  * - Confirm (destructive action)
- * - Cancel alternative (non-destructive option)
+ * - Optional alternative (non-destructive option)
  * - Dismiss (close without action)
  */
 export function ConfirmDialog({
@@ -25,21 +26,22 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
   onClose,
+  disabled = false,
 }: ConfirmDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null)
 
   // Close on Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape' && !disabled) onClose()
     }
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [onClose])
+  }, [disabled, onClose])
 
   // Close on backdrop click
   const handleBackdropClick = (e: React.MouseEvent) => {
-    if (e.target === e.currentTarget) onClose()
+    if (e.target === e.currentTarget && !disabled) onClose()
   }
 
   return (
@@ -52,21 +54,26 @@ export function ConfirmDialog({
             className={styles.dismissBtn}
             onClick={onClose}
             type="button"
+            disabled={disabled}
           >
             Cancel
           </button>
           <div className={styles.actionsSpacer} />
-          <button
-            className={styles.cancelBtn}
-            onClick={onCancel}
-            type="button"
-          >
-            {cancelLabel}
-          </button>
+          {cancelLabel && onCancel && (
+            <button
+              className={styles.cancelBtn}
+              onClick={onCancel}
+              type="button"
+              disabled={disabled}
+            >
+              {cancelLabel}
+            </button>
+          )}
           <button
             className={styles.confirmBtn}
             onClick={onConfirm}
             type="button"
+            disabled={disabled}
           >
             {confirmLabel}
           </button>

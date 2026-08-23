@@ -180,6 +180,7 @@ const runningJob = {
       errorCode: null,
       retryable: false,
       image,
+      imageDeletedAt: null as number | null,
       startedAt: Date.now() - 5_000,
       completedAt: Date.now() - 1_000,
     },
@@ -196,6 +197,7 @@ const runningJob = {
         errorCode: null,
         retryable: false,
         image: null,
+        imageDeletedAt: null as number | null,
         startedAt: Date.now() - 2_000,
         completedAt: null,
       }
@@ -213,6 +215,7 @@ const runningJob = {
         errorCode: null,
         retryable: false,
         image: null,
+        imageDeletedAt: null as number | null,
         startedAt: null,
         completedAt: null,
       }
@@ -273,13 +276,18 @@ function requestOverview(rawJobs: Array<{ id: string } & Record<string, unknown>
 type MockRuntimeOptions = {
   onGenerate?: (body: Record<string, unknown>) => void
   onBatchGenerate?: (body: Record<string, unknown>) => void
+  onDeleteImage?: (
+    workspaceId: string | null,
+    filename: string,
+    deletedAt: number,
+  ) => void
   onSettings?: (body: Record<string, unknown>) => void
   jobs?: () => Array<{ id: string } & Record<string, unknown>>
   history?: Array<Record<string, unknown>>
 }
 
 async function mockRuntime(page: Page, options: MockRuntimeOptions = {}): Promise<void> {
-  const history = options.history ?? []
+  let history = [...(options.history ?? [])]
   let favorites: Array<Record<string, unknown>> = []
   let recipes: Array<Record<string, unknown>> = []
   await page.route('**/api/health', (route) => route.fulfill({
@@ -455,7 +463,42 @@ async function mockRuntime(page: Page, options: MockRuntimeOptions = {}): Promis
       body: JSON.stringify({ recipes }),
     })
   })
-  await page.route('**/api/library/images*', (route) => {
+  await page.route('**/api/library/images*', async (route) => {
+    if (route.request().method() === 'DELETE') {
+      const body = route.request().postDataJSON() as {
+        workspaceId: string | null
+        filename: string
+      }
+      const deletedAt = Date.now()
+      history = history.filter((entry) => !(
+        entry.workspaceId === body.workspaceId && entry.filename === body.filename
+      ))
+      favorites = favorites.filter((favorite) => !(
+        favorite.workspaceId === body.workspaceId && favorite.filename === body.filename
+      ))
+      const jobs = options.jobs?.() ?? [runningJob]
+      const affectedJobIds = jobs.filter((job) => (
+        job.workspaceId === body.workspaceId &&
+        Array.isArray(job.items) &&
+        job.items.some((item) => (
+          typeof item === 'object' && item !== null &&
+          'image' in item && typeof item.image === 'object' && item.image !== null &&
+          'filename' in item.image && item.image.filename === body.filename
+        ))
+      )).map((job) => job.id)
+      options.onDeleteImage?.(body.workspaceId, body.filename, deletedAt)
+      return route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: true,
+          workspaceId: body.workspaceId,
+          filename: body.filename,
+          deletedAt,
+          affectedJobIds,
+          cleanupPending: false,
+        }),
+      })
+    }
     const url = new URL(route.request().url())
     const workspaceId = url.searchParams.get('workspaceId')
     const query = (url.searchParams.get('query') ?? '').trim().toLowerCase()
@@ -572,6 +615,44 @@ test('shows server-owned item progress without viewport overflow', async ({ page
     'https://example.com/reference',
   )
   await page.screenshot({ path: testInfo.outputPath('image-provenance.png'), fullPage: true })
+})
+
+test('deletes a stored image while retaining its completed Queue slot', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop-1280x720', 'One viewport covers deletion state')
+  let currentJob = structuredClone(runningJob)
+  let deletedFilename: string | null = null
+  await mockRuntime(page, {
+    jobs: () => [currentJob],
+    onDeleteImage: (_workspaceId, filename, deletedAt) => {
+      deletedFilename = filename
+      currentJob = {
+        ...currentJob,
+        items: currentJob.items.map((item) => (
+          item.image?.filename === filename ? { ...item, imageDeletedAt: deletedAt } : item
+        )),
+        images: currentJob.images.filter((entry) => entry.filename !== filename),
+      }
+    },
+  })
+  await page.goto('/')
+
+  await page.getByText('A precise studio photograph with neutr...', { exact: true }).click()
+  await page.getByRole('button', { name: 'Image 1, completed' }).click()
+  await expect(page.getByRole('main').getByText('Library', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Delete image' }).click()
+
+  const dialog = page.getByRole('alertdialog', { name: 'Permanently delete image?' })
+  await expect(dialog).toContainText('The full-resolution image, metadata, and thumbnail will be deleted.')
+  await dialog.getByRole('button', { name: 'Delete image' }).click()
+
+  await expect(page.getByText('Request #1', { exact: true })).toBeVisible()
+  await expect(page.getByText('3 running · 1 complete · 4 queued', { exact: true })).toBeVisible()
+  const deletedSlot = page.locator('[aria-label="Image 1, deleted"]')
+  await expect(deletedSlot).toBeVisible()
+  await expect(deletedSlot.getByText('Deleted', { exact: true })).toBeVisible()
+  await expect(deletedSlot.locator('img')).toHaveCount(0)
+  await expect(page.getByText('Image permanently deleted', { exact: true })).toBeVisible()
+  expect(deletedFilename).toBe(image.filename)
 })
 
 test('marks request activity in tabs that are not being viewed', async ({ page }, testInfo) => {
@@ -732,7 +813,11 @@ test('queues repeated runs as one grouped batch', async ({ page }, testInfo) => 
         ...runningJob.items[0],
         id: `batch_e2e_run_1_item_${index}`,
         index,
-        image: { ...image, filename: `batch-complete-${index + 1}.png` },
+        image: {
+          ...image,
+          filename: `batch-complete-${index + 1}.png`,
+          revisedPrompt: `Batch revision ${index + 1}`,
+        },
         completedAt: batchNow - (index === 4 ? 5_000 : 1_000),
       }))
       const runningItems = runningJob.items.map((item, index) => ({
@@ -850,8 +935,19 @@ test('queues repeated runs as one grouped batch', async ({ page }, testInfo) => 
     name: 'Compare revised prompt for run 1 image 1',
     exact: true,
   }).click()
-  const comparison = page.getByRole('dialog', { name: 'Prompt comparison · Run 1 · Image 1' })
+  const comparison = page.getByRole('dialog')
   await expect(comparison).toBeVisible()
+  await expect(comparison).toHaveAccessibleName('Prompt comparison · Run 1 · Image 1')
+  await expect(comparison.getByText('1 of 9', { exact: true })).toBeVisible()
+  await expect(comparison.getByRole('button', { name: 'Previous revised prompt' })).toBeDisabled()
+  await expect(comparison.locator('section').nth(1).getByText('Batch revision 1', { exact: true })).toBeVisible()
+  await comparison.getByRole('button', { name: 'Next revised prompt' }).click()
+  await expect(comparison).toHaveAccessibleName('Prompt comparison · Run 1 · Image 2')
+  await expect(comparison.locator('section').nth(1).getByText('Batch revision 2', { exact: true })).toBeVisible()
+  for (let index = 0; index < 7; index++) await page.keyboard.press('ArrowRight')
+  await expect(comparison).toHaveAccessibleName('Prompt comparison · Run 2 · Image 1')
+  await expect(comparison.getByText('9 of 9', { exact: true })).toBeVisible()
+  await expect(comparison.getByRole('button', { name: 'Next revised prompt' })).toBeDisabled()
   await comparison.getByRole('button', { name: 'Close', exact: true }).click()
 
   await page.getByRole('button', { name: 'Open run 2', exact: true }).click()
@@ -870,25 +966,52 @@ test('queues repeated runs as one grouped batch', async ({ page }, testInfo) => 
 })
 
 test('makes Preserve prompt revisions visible and comparable', async ({ page }, testInfo) => {
+  const secondImage = {
+    ...image,
+    filename: 'e2e-preview-2.png',
+    revisedPrompt: 'A precise studio photograph with warmer directional lighting',
+  }
+  const preserveItems = [
+    runningJob.items[0],
+    {
+      ...runningJob.items[0],
+      id: 'job_e2e_running_item_1',
+      index: 1,
+      image: secondImage,
+    },
+    ...runningJob.items.slice(2),
+  ]
   const preserveJob = {
     ...runningJob,
     request: {
       ...runningJob.request,
       promptMode: 'preserve',
     },
+    progress: {
+      ...runningJob.progress,
+      succeeded: 2,
+      running: 2,
+    },
+    items: preserveItems,
+    images: [image, secondImage],
   }
   await mockRuntime(page, { jobs: () => [preserveJob] })
   await page.goto('/')
 
   await page.getByText('A precise studio photograph with neutr...', { exact: true }).click()
-  const revisionSummary = page.getByText('OpenAI revised 1/1', { exact: true })
+  const revisionSummary = page.getByText('OpenAI revised 2/2', { exact: true })
   await expect(revisionSummary).toBeVisible()
   await revisionSummary.click()
 
-  const dialog = page.getByRole('dialog', { name: 'Prompt comparison · Image 1' })
+  const dialog = page.getByRole('dialog')
   await expect(dialog).toBeVisible()
+  await expect(dialog).toHaveAccessibleName('Prompt comparison · Image 1')
   await expect(dialog.getByText(runningPrompt, { exact: true })).toBeVisible()
   await expect(dialog.locator('section').nth(1).getByText(image.revisedPrompt, { exact: true }).first()).toBeVisible()
+  await expect(dialog.getByText('1 of 2', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Next revised prompt' }).click()
+  await expect(dialog).toHaveAccessibleName('Prompt comparison · Image 2')
+  await expect(dialog.locator('section').nth(1).getByText(secondImage.revisedPrompt, { exact: true })).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('prompt-comparison.png'), fullPage: true })
 })
 

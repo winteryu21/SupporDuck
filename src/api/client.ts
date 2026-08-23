@@ -2,6 +2,7 @@ import type {
   BatchGenerateRequest,
   CapabilitiesResponse,
   CreatePromptRecipe,
+  DeleteStoredImageResponse,
   ErrorResponse,
   GenerateRequest,
   GeneratedImage,
@@ -24,6 +25,7 @@ export type {
   BatchGenerateRequest,
   CapabilitiesResponse,
   CreatePromptRecipe,
+  DeleteStoredImageResponse,
   GenerateRequest,
   GeneratedImage,
   GenerationJob,
@@ -396,6 +398,18 @@ export function apiLoadLibraryImages(options: {
   if (options.sort) query.set('sort', options.sort)
   if (options.query) query.set('query', options.query)
   return requestJson(`/api/library/images?${query.toString()}`)
+}
+
+/** Permanently delete one stored image and its local companion files. */
+export function apiDeleteStoredImage(
+  workspaceId: string | null,
+  filename: string,
+): Promise<DeleteStoredImageResponse> {
+  return requestJson('/api/library/images', {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workspaceId, filename }),
+  })
 }
 
 /** Get the URL for a generated image served from local storage. */

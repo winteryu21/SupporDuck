@@ -318,6 +318,12 @@
   border-color: var(--accent-solid);
 }
 
+.batchSlotDeleted {
+  border-color: color-mix(in srgb, var(--border-default) 75%, transparent);
+  border-style: dashed;
+  background: var(--surface-1);
+}
+
 .batchSlotOpen {
   position: absolute;
   inset: 0;
@@ -628,6 +634,17 @@
 
 .jobItemCompleted {
   background: var(--canvas-checker-2);
+}
+
+.jobItemDeleted {
+  border-color: color-mix(in srgb, var(--border-default) 75%, transparent);
+  border-style: dashed;
+  background: var(--surface-1);
+}
+
+.jobItemDeleted .itemPending,
+.batchSlotDeleted .batchSlotPending {
+  color: var(--text-tertiary);
 }
 
 .jobItemFailed {

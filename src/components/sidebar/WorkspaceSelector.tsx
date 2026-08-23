@@ -181,15 +181,10 @@ export function WorkspaceSelector() {
       {/* Delete confirmation dialog */}
       {deleteTarget && (
         <ConfirmDialog
-          title="Delete workspace"
-          message={`"${deleteTargetName}" workspace will be deleted. What about the generated images?`}
-          confirmLabel="Delete images too"
-          cancelLabel="Keep images"
+          title="Remove workspace?"
+          message={`"${deleteTargetName}" will be removed from the workspace list. Generated images and request history will be kept.`}
+          confirmLabel="Remove workspace"
           onConfirm={handleDeleteConfirm}
-          onCancel={() => {
-            if (deleteTarget) deleteWorkspace(deleteTarget)
-            setDeleteTarget(null)
-          }}
           onClose={() => setDeleteTarget(null)}
         />
       )}

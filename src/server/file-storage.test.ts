@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import sharp from 'sharp'
+import { access, mkdir, rm, writeFile } from 'fs/promises'
+import { randomUUID } from 'crypto'
+import { join } from 'path'
 import {
   buildImageMetadata,
+  deleteGeneratedImageFiles,
+  getThumbFilename,
   inspectImageOutput,
   prepareImageForStorage,
   type SaveImageOpts,
@@ -78,6 +83,40 @@ describe('inspectImageOutput', () => {
 
     const inspected = await inspectImageOutput(png, 'auto', 'png')
     expect(inspected.warningCodes).toEqual([])
+  })
+})
+
+describe('deleteGeneratedImageFiles', () => {
+  it('removes the full-resolution image and current or legacy companion files idempotently', async () => {
+    const baseDir = join(process.cwd(), 'node_modules', '.tmp', `delete-image-${randomUUID()}`)
+    const workspaceId = 'ws_delete'
+    const filename = 'result.png'
+    const workspaceDir = join(baseDir, workspaceId)
+    const thumb = getThumbFilename(filename)
+    const paths = [
+      join(workspaceDir, filename),
+      join(workspaceDir, '.meta', `${filename}.json`),
+      join(workspaceDir, `${filename}.json`),
+      join(workspaceDir, '.thumbs', thumb),
+      join(workspaceDir, thumb),
+    ]
+
+    try {
+      await Promise.all([
+        mkdir(join(workspaceDir, '.meta'), { recursive: true }),
+        mkdir(join(workspaceDir, '.thumbs'), { recursive: true }),
+      ])
+      await Promise.all(paths.map((path) => writeFile(path, 'test')))
+
+      await deleteGeneratedImageFiles(workspaceId, filename, baseDir)
+      await Promise.all(paths.map(async (path) => {
+        await expect(access(path)).rejects.toThrow()
+      }))
+      await expect(deleteGeneratedImageFiles(workspaceId, filename, baseDir)).resolves.toBeUndefined()
+    } finally {
+      const expectedRoot = join(process.cwd(), 'node_modules', '.tmp')
+      if (baseDir.startsWith(expectedRoot)) await rm(baseDir, { recursive: true, force: true })
+    }
   })
 })
 

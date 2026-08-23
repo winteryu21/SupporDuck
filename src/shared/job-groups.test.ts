@@ -30,6 +30,7 @@ function item(id: string, revisedPrompt: string | null): GenerationJobItem {
     errorCode: null,
     retryable: false,
     image: image(revisedPrompt),
+    imageDeletedAt: null,
     startedAt: 1,
     completedAt: 2,
   }

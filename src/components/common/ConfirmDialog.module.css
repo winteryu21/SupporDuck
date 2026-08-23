@@ -83,6 +83,13 @@
   opacity: 0.9;
 }
 
+.dismissBtn:disabled,
+.cancelBtn:disabled,
+.confirmBtn:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
 @keyframes fadeIn {
   from { opacity: 0; }
   to { opacity: 1; }

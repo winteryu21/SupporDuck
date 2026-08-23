@@ -94,6 +94,7 @@ type ItemRow = {
   error_code: string | null
   retryable: number
   image_json: string | null
+  image_deleted_at: number | null
   prompt_integrity: PromptIntegrityStatus | null
   started_at: number | null
   completed_at: number | null
@@ -109,6 +110,25 @@ type FavoriteRow = {
   workspace_id: string
   filename: string
   favorited_at: number
+}
+
+type ImageTombstoneRow = {
+  workspace_id: string
+  filename: string
+  deleted_at: number
+  cleanup_pending: number
+  cleanup_error: string | null
+}
+
+export type PendingImageDeletion = {
+  workspaceId: string | null
+  filename: string
+  deletedAt: number
+}
+
+export type ImageDeletionResult = PendingImageDeletion & {
+  affectedJobIds: string[]
+  cleanupPending: boolean
 }
 
 type RecipeRow = {
@@ -560,6 +580,7 @@ export class JobRepository {
         error_code TEXT,
         retryable INTEGER NOT NULL DEFAULT 0,
         image_json TEXT,
+        image_deleted_at INTEGER,
         prompt_integrity TEXT,
         started_at INTEGER,
         completed_at INTEGER,
@@ -615,6 +636,15 @@ export class JobRepository {
         UNIQUE(workspace_id, filename)
       );
 
+      CREATE TABLE IF NOT EXISTS image_tombstones (
+        workspace_id TEXT NOT NULL,
+        filename TEXT NOT NULL,
+        deleted_at INTEGER NOT NULL,
+        cleanup_pending INTEGER NOT NULL DEFAULT 1,
+        cleanup_error TEXT,
+        PRIMARY KEY (workspace_id, filename)
+      );
+
       CREATE INDEX IF NOT EXISTS idx_jobs_workspace_created
         ON jobs(workspace_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_jobs_workspace_status
@@ -627,6 +657,8 @@ export class JobRepository {
         ON prompt_recipes(updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_library_images_workspace_newest
         ON library_images(workspace_id, created_at DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_image_tombstones_cleanup
+        ON image_tombstones(cleanup_pending, deleted_at);
     `)
 
     const jobColumns = this.db.prepare('PRAGMA table_info(jobs)').all() as Array<{ name: string }>
@@ -657,6 +689,9 @@ export class JobRepository {
     const itemColumnNames = new Set(itemColumns.map((column) => column.name))
     if (!itemColumnNames.has('prompt_integrity')) {
       this.db.exec('ALTER TABLE job_items ADD COLUMN prompt_integrity TEXT')
+    }
+    if (!itemColumnNames.has('image_deleted_at')) {
+      this.db.exec('ALTER TABLE job_items ADD COLUMN image_deleted_at INTEGER')
     }
     this.db.exec(`
       UPDATE jobs
@@ -784,8 +819,14 @@ export class JobRepository {
 
   listImageFavorites(): ImageFavorite[] {
     const rows = this.db.prepare<[], FavoriteRow>(`
-      SELECT workspace_id, filename, favorited_at
-      FROM image_favorites
+      SELECT favorites.workspace_id, favorites.filename, favorites.favorited_at
+      FROM image_favorites favorites
+      WHERE NOT EXISTS (
+        SELECT 1
+        FROM image_tombstones tombstones
+        WHERE tombstones.workspace_id = favorites.workspace_id
+          AND tombstones.filename = favorites.filename
+      )
       ORDER BY favorited_at DESC
     `).all()
     return rows.map((row) => ({
@@ -809,6 +850,8 @@ export class JobRepository {
       return null
     }
 
+    if (this.isImageDeleted(workspaceId, filename)) return null
+
     const favoritedAt = Date.now()
     this.db.prepare(`
       INSERT INTO image_favorites (workspace_id, filename, favorited_at)
@@ -816,6 +859,140 @@ export class JobRepository {
       ON CONFLICT(workspace_id, filename) DO UPDATE SET favorited_at = excluded.favorited_at
     `).run({ workspaceId: key, filename, favoritedAt })
     return { workspaceId, filename, favoritedAt }
+  }
+
+  isImageDeleted(workspaceId: string | null, filename: string): boolean {
+    return this.db.prepare<[{ workspaceId: string; filename: string }], ImageTombstoneRow>(`
+      SELECT *
+      FROM image_tombstones
+      WHERE workspace_id = @workspaceId AND filename = @filename
+    `).get({ workspaceId: workspaceId ?? '', filename }) !== undefined
+  }
+
+  listDeletedImageFilenames(workspaceId: string | null): Set<string> {
+    const rows = this.db.prepare<[{ workspaceId: string }], { filename: string }>(`
+      SELECT filename
+      FROM image_tombstones
+      WHERE workspace_id = @workspaceId
+    `).all({ workspaceId: workspaceId ?? '' })
+    return new Set(rows.map((row) => row.filename))
+  }
+
+  hasImageArtifact(workspaceId: string | null, filename: string): boolean {
+    const row = this.db.prepare<[{ workspaceId: string; filename: string }], { found: number }>(`
+      SELECT 1 AS found
+      WHERE EXISTS (
+        SELECT 1 FROM image_tombstones
+        WHERE workspace_id = @workspaceId AND filename = @filename
+      ) OR EXISTS (
+        SELECT 1 FROM library_images
+        WHERE workspace_id = @workspaceId AND filename = @filename
+      ) OR EXISTS (
+        SELECT 1
+        FROM job_items items
+        JOIN jobs ON jobs.id = items.job_id
+        WHERE COALESCE(jobs.workspace_id, '') = @workspaceId
+          AND items.image_json IS NOT NULL
+          AND json_extract(items.image_json, '$.filename') = @filename
+      )
+    `).get({ workspaceId: workspaceId ?? '', filename })
+    return row !== undefined
+  }
+
+  markImageDeleted(workspaceId: string | null, filename: string): ImageDeletionResult {
+    const workspaceKey = workspaceId ?? ''
+    const markDeleted = this.db.transaction(() => {
+      const existing = this.db.prepare<
+        [{ workspaceId: string; filename: string }],
+        ImageTombstoneRow
+      >(`
+        SELECT * FROM image_tombstones
+        WHERE workspace_id = @workspaceId AND filename = @filename
+      `).get({ workspaceId: workspaceKey, filename })
+      const deletedAt = existing?.deleted_at ?? Date.now()
+
+      this.db.prepare(`
+        INSERT INTO image_tombstones (
+          workspace_id, filename, deleted_at, cleanup_pending, cleanup_error
+        ) VALUES (
+          @workspaceId, @filename, @deletedAt, 1, NULL
+        )
+        ON CONFLICT(workspace_id, filename) DO NOTHING
+      `).run({ workspaceId: workspaceKey, filename, deletedAt })
+
+      const affectedRows = this.db.prepare<
+        [{ workspaceId: string; filename: string }],
+        { id: string }
+      >(`
+        SELECT DISTINCT jobs.id
+        FROM job_items items
+        JOIN jobs ON jobs.id = items.job_id
+        WHERE COALESCE(jobs.workspace_id, '') = @workspaceId
+          AND items.image_json IS NOT NULL
+          AND json_extract(items.image_json, '$.filename') = @filename
+      `).all({ workspaceId: workspaceKey, filename })
+
+      this.db.prepare(`
+        UPDATE job_items
+        SET image_deleted_at = @deletedAt
+        WHERE id IN (
+          SELECT items.id
+          FROM job_items items
+          JOIN jobs ON jobs.id = items.job_id
+          WHERE COALESCE(jobs.workspace_id, '') = @workspaceId
+            AND items.image_json IS NOT NULL
+            AND json_extract(items.image_json, '$.filename') = @filename
+        )
+      `).run({ workspaceId: workspaceKey, filename, deletedAt })
+      this.db.prepare(`
+        DELETE FROM library_images
+        WHERE workspace_id = @workspaceId AND filename = @filename
+      `).run({ workspaceId: workspaceKey, filename })
+      this.db.prepare(`
+        DELETE FROM image_favorites
+        WHERE workspace_id = @workspaceId AND filename = @filename
+      `).run({ workspaceId: workspaceKey, filename })
+
+      return {
+        workspaceId,
+        filename,
+        deletedAt,
+        affectedJobIds: affectedRows.map((row) => row.id),
+        cleanupPending: existing?.cleanup_pending !== 0,
+      }
+    })
+    return markDeleted()
+  }
+
+  listPendingImageDeletions(): PendingImageDeletion[] {
+    const rows = this.db.prepare<[], ImageTombstoneRow>(`
+      SELECT *
+      FROM image_tombstones
+      WHERE cleanup_pending = 1
+      ORDER BY deleted_at ASC
+    `).all()
+    return rows.map((row) => ({
+      workspaceId: row.workspace_id || null,
+      filename: row.filename,
+      deletedAt: row.deleted_at,
+    }))
+  }
+
+  finishImageCleanup(
+    workspaceId: string | null,
+    filename: string,
+    error: string | null,
+  ): void {
+    this.db.prepare(`
+      UPDATE image_tombstones
+      SET cleanup_pending = @cleanupPending, cleanup_error = @cleanupError
+      WHERE workspace_id = @workspaceId AND filename = @filename
+    `).run({
+      workspaceId: workspaceId ?? '',
+      filename,
+      cleanupPending: error === null ? 0 : 1,
+      cleanupError: error?.slice(0, 2_000) ?? null,
+    })
   }
 
   listLibraryImageKeys(): Set<string> {
@@ -1667,11 +1844,15 @@ export class JobRepository {
         orchestrator_model, quality, requested_size, format, moderation, background,
         encoding_quality, actual_width, actual_height, warning_codes_json, reference_count,
         use_web_search, additional_orchestrator_instructions, indexed_at
-      ) VALUES (
+      ) SELECT
         @workspaceId, @filename, @createdAt, @prompt, @revisedPrompt, @promptMode,
         @orchestratorModel, @quality, @requestedSize, @format, @moderation, @background,
         @encodingQuality, @actualWidth, @actualHeight, @warningCodesJson, @referenceCount,
         @useWebSearch, @additionalOrchestratorInstructions, @indexedAt
+      WHERE NOT EXISTS (
+        SELECT 1
+        FROM image_tombstones
+        WHERE workspace_id = @workspaceId AND filename = @filename
       )
       ON CONFLICT(workspace_id, filename) DO UPDATE SET
         created_at = excluded.created_at,
@@ -1745,11 +1926,14 @@ export class JobRepository {
         errorCode: item.error_code,
         retryable: item.retryable === 1,
         image: parseImage(item.image_json),
+        imageDeletedAt: item.image_deleted_at,
         startedAt: item.started_at,
         completedAt: item.completed_at,
       }
     })
-    const images = items.flatMap((item) => item.image ? [item.image] : [])
+    const images = items.flatMap((item) => (
+      item.image && item.imageDeletedAt === null ? [item.image] : []
+    ))
     const nextRetryTimes = items.flatMap((item) => item.nextRetryAt === null ? [] : [item.nextRetryAt])
     const batchRow = row.batch_id === null ? null : preloaded?.batchRow ?? (
       this.db.prepare<[{ id: string }], BatchRow>(

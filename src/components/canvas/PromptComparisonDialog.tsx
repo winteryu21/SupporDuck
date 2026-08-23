@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Check, Copy, FileDiff, X } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Check, ChevronLeft, ChevronRight, Copy, FileDiff, X } from 'lucide-react'
 import { diffPrompts, type PromptDiffPart } from '../../shared/prompt-diff.ts'
 import styles from './PromptComparisonDialog.module.css'
 
@@ -8,6 +8,11 @@ type Props = {
   revisedPrompt: string
   imageNumber?: number
   runNumber?: number
+  navigation?: {
+    index: number
+    total: number
+    onNavigate: (index: number) => void
+  }
   onClose: () => void
 }
 
@@ -17,17 +22,35 @@ export function PromptComparisonDialog({
   revisedPrompt,
   imageNumber,
   runNumber,
+  navigation,
   onClose,
 }: Props) {
   const diff = useMemo(() => diffPrompts(sentPrompt, revisedPrompt), [revisedPrompt, sentPrompt])
+  const contentRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    contentRef.current?.scrollTo({ top: 0 })
+  }, [revisedPrompt])
 
   useEffect(() => {
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
+      if (event.key === 'Escape') {
+        onClose()
+      } else if (event.key === 'ArrowLeft' && navigation && navigation.index > 0) {
+        event.preventDefault()
+        navigation.onNavigate(navigation.index - 1)
+      } else if (
+        event.key === 'ArrowRight' &&
+        navigation &&
+        navigation.index < navigation.total - 1
+      ) {
+        event.preventDefault()
+        navigation.onNavigate(navigation.index + 1)
+      }
     }
     window.addEventListener('keydown', closeOnEscape)
     return () => window.removeEventListener('keydown', closeOnEscape)
-  }, [onClose])
+  }, [navigation, onClose])
 
   return (
     <div className={styles.overlay}>
@@ -42,11 +65,40 @@ export function PromptComparisonDialog({
               {imageNumber ? ` · Image ${imageNumber}` : ''}
             </h2>
           </div>
-          <button className={styles.iconButton} type="button" aria-label="Close" title="Close" onClick={onClose}>
-            <X size={16} aria-hidden="true" />
-          </button>
+          <div className={styles.headerActions}>
+            {navigation && navigation.total > 1 && (
+              <div className={styles.navigation} aria-label="Revised prompt navigation">
+                <button
+                  className={styles.iconButton}
+                  type="button"
+                  aria-label="Previous revised prompt"
+                  title="Previous revised prompt"
+                  disabled={navigation.index === 0}
+                  onClick={() => navigation.onNavigate(navigation.index - 1)}
+                >
+                  <ChevronLeft size={16} aria-hidden="true" />
+                </button>
+                <span className={styles.navigationStatus} aria-live="polite">
+                  {navigation.index + 1} of {navigation.total}
+                </span>
+                <button
+                  className={styles.iconButton}
+                  type="button"
+                  aria-label="Next revised prompt"
+                  title="Next revised prompt"
+                  disabled={navigation.index === navigation.total - 1}
+                  onClick={() => navigation.onNavigate(navigation.index + 1)}
+                >
+                  <ChevronRight size={16} aria-hidden="true" />
+                </button>
+              </div>
+            )}
+            <button className={styles.iconButton} type="button" aria-label="Close" title="Close" onClick={onClose}>
+              <X size={16} aria-hidden="true" />
+            </button>
+          </div>
         </div>
-        <div className={styles.content}>
+        <div ref={contentRef} className={styles.content}>
           <PromptDiffSection label="Sent to OpenAI" value={sentPrompt} parts={diff.sent} variant="sent" />
           <PromptDiffSection label="Revised by OpenAI" value={revisedPrompt} parts={diff.revised} variant="revised" />
         </div>

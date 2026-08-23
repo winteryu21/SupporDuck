@@ -72,6 +72,8 @@ export type GalleryView = {
   actualFormat: string | null
   warningCodes: string[]
   referenceCount: number
+  sourceJobId?: string
+  sourceBatchId?: string
 }
 
 export type UiNotice = {
@@ -122,6 +124,11 @@ type RequestState = {
   setGalleryView: (view: GalleryView | null) => void
   setGalleryEntries: (entries: GalleryView[]) => void
   navigateGallery: (delta: number) => void
+  applyImageDeletion: (
+    workspaceId: string | null,
+    filename: string,
+    deletedAt: number,
+  ) => void
   showNotice: (message: string, kind?: UiNotice['kind']) => void
   clearNotice: () => void
 }
@@ -152,6 +159,39 @@ function cacheRequestDetails(key: string, jobs: RequestItem[]): void {
     const oldest = detailCache.keys().next().value as string | undefined
     if (!oldest) break
     detailCache.delete(oldest)
+  }
+}
+
+function applyDeletionToJob(
+  job: RequestItem,
+  workspaceId: string | null,
+  filename: string,
+  deletedAt: number,
+): RequestItem {
+  if (job.workspaceId !== workspaceId) return job
+  let changed = false
+  const items = job.items.map((item) => {
+    if (item.image?.filename !== filename || item.imageDeletedAt === deletedAt) return item
+    changed = true
+    return { ...item, imageDeletedAt: deletedAt }
+  })
+  if (!changed) return job
+  return {
+    ...job,
+    items,
+    images: job.images.filter((image) => image.filename !== filename),
+  }
+}
+
+function applyDeletionToDetailCache(
+  workspaceId: string | null,
+  filename: string,
+  deletedAt: number,
+): void {
+  for (const [key, jobs] of detailCache) {
+    detailCache.set(key, jobs.map((job) => (
+      applyDeletionToJob(job, workspaceId, filename, deletedAt)
+    )))
   }
 }
 
@@ -703,6 +743,43 @@ export const useRequestStore = create<RequestState>((set, get) => ({
     if (nextIndex !== index) {
       set({ galleryView: galleryEntries[nextIndex], selectedId: null, selectedBatchId: null })
     }
+  },
+
+  applyImageDeletion: (workspaceId, filename, deletedAt) => {
+    applyDeletionToDetailCache(workspaceId, filename, deletedAt)
+    set((state) => {
+      const isDeletedView = (view: GalleryView): boolean => (
+        view.workspaceId === workspaceId && view.filename === filename
+      )
+      const currentIndex = state.galleryView
+        ? state.galleryEntries.findIndex(isDeletedView)
+        : -1
+      const galleryEntries = state.galleryEntries.filter((entry) => !isDeletedView(entry))
+      if (!state.galleryView || !isDeletedView(state.galleryView)) {
+        return {
+          requests: state.requests.map((job) => (
+            applyDeletionToJob(job, workspaceId, filename, deletedAt)
+          )),
+          galleryEntries,
+        }
+      }
+
+      const nextView = galleryEntries.length > 0
+        ? galleryEntries[Math.min(Math.max(currentIndex, 0), galleryEntries.length - 1)]
+        : null
+      const sourceBatchId = state.galleryView.sourceBatchId ?? null
+      const sourceJobId = sourceBatchId ? null : state.galleryView.sourceJobId ?? null
+      return {
+        requests: state.requests.map((job) => (
+          applyDeletionToJob(job, workspaceId, filename, deletedAt)
+        )),
+        galleryEntries,
+        galleryView: nextView,
+        selectedId: nextView ? null : sourceJobId,
+        selectedBatchId: nextView ? null : sourceBatchId,
+        selectionLoading: false,
+      }
+    })
   },
 
   showNotice: (message, kind = 'info') => set({ notice: setNotice(message, kind) }),

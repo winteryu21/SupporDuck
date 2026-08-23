@@ -14,6 +14,7 @@ import {
   imageFavoriteInputSchema,
   serverSettingsSchema,
   type CapabilitiesResponse,
+  type DeleteStoredImageResponse,
   type ErrorResponse,
   type HealthResponse,
   type JobsResponse,
@@ -21,6 +22,7 @@ import {
   type NormalizedGenerateRequest,
 } from '../shared/contracts.ts'
 import {
+  deleteGeneratedImageFiles,
   getImagePath,
   getMetaPath,
   getThumbPath,
@@ -62,6 +64,12 @@ const legacyImportSchema = z.object({
     error: z.string().nullable().default(null),
     createdAt: z.number().int().positive(),
   })).max(200),
+})
+const deleteStoredImageSchema = z.object({
+  workspaceId: z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/).nullable().default(null),
+  filename: z.string().min(1).max(255)
+    .refine((value) => basename(value) === value && value !== '.' && value !== '..')
+    .refine((value) => /\.(png|jpe?g|webp)$/i.test(value)),
 })
 
 class HttpError extends Error {
@@ -300,18 +308,60 @@ function serveFile(
   }).pipe(res)
 }
 
+type DeleteImageFiles = typeof deleteGeneratedImageFiles
+
+async function cleanDeletedImage(
+  repository: JobRepository,
+  workspaceId: string | null,
+  filename: string,
+  deleteImageFiles: DeleteImageFiles,
+): Promise<boolean> {
+  try {
+    await deleteImageFiles(workspaceId, filename)
+    repository.finishImageCleanup(workspaceId, filename, null)
+    return false
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    repository.finishImageCleanup(workspaceId, filename, message)
+    console.warn(`[storage] Image cleanup pending for ${filename}:`, error)
+    return true
+  }
+}
+
+async function retryPendingImageDeletions(
+  repository: JobRepository,
+  signal: AbortSignal,
+): Promise<void> {
+  for (const deletion of repository.listPendingImageDeletions()) {
+    if (signal.aborted) return
+    await cleanDeletedImage(
+      repository,
+      deletion.workspaceId,
+      deletion.filename,
+      deleteGeneratedImageFiles,
+    )
+  }
+}
+
 /** Serve generated images and their sidecars from the local image store. */
-function handleImageRoute(req: IncomingMessage, res: ServerResponse): void {
+function handleImageRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  repository: JobRepository,
+): void {
   const url = new URL(req.url ?? '/', 'http://localhost')
   const parts = url.pathname.split('/').filter(Boolean).map(decodePathPart)
   if (parts.length < 1 || parts.length > 2) {
     throw new HttpError(404, 'NOT_FOUND', 'Image not found')
   }
 
-  const workspaceId = parts.length === 1 ? null : parts[0]
+  const workspaceId = parts.length === 1 || parts[0] === '_scratchpad' ? null : parts[0]
   const filename = parts.length === 1 ? parts[0] : parts[1]
   const filepath = resolveGeneratedImagePath(workspaceId, filename)
   if (!filepath) throw new HttpError(400, 'INVALID_PATH', 'Invalid image path')
+  if (repository.isImageDeleted(workspaceId, filename)) {
+    throw new HttpError(410, 'IMAGE_DELETED', 'Image has been deleted')
+  }
 
   if (url.searchParams.has('meta')) {
     const newMetaPath = getMetaPath(workspaceId, filename)
@@ -341,6 +391,7 @@ function handleImageRoute(req: IncomingMessage, res: ServerResponse): void {
 /** Route the JSON API without introducing a second HTTP process or framework. */
 export type ApiRouteOptions = {
   capabilities?: () => Promise<CapabilitiesResponse>
+  deleteImageFiles?: DeleteImageFiles
   imageExists?: (path: string) => boolean
   loadImageMetadata?: (workspaceId: string | null, filename: string) => Promise<ImageMeta | null>
   libraryIndexState?: () => LibraryIndexState
@@ -635,6 +686,9 @@ export async function handleApiRoute(
     }
     const filepath = resolveGeneratedImagePath(parsed.data.workspaceId, parsed.data.filename)
     if (!filepath) throw new HttpError(400, 'INVALID_PATH', 'Invalid image path')
+    if (repository.isImageDeleted(parsed.data.workspaceId, parsed.data.filename)) {
+      throw new HttpError(410, 'IMAGE_DELETED', 'Image has been deleted')
+    }
     if (parsed.data.favorite && !(options.imageExists ?? existsSync)(filepath)) {
       throw new HttpError(404, 'NOT_FOUND', 'Image not found')
     }
@@ -670,7 +724,11 @@ export async function handleApiRoute(
         parsed.data.source.workspaceId,
         parsed.data.source.filename,
       )
-      if (!filepath || !(options.imageExists ?? existsSync)(filepath)) {
+      if (
+        !filepath ||
+        repository.isImageDeleted(parsed.data.source.workspaceId, parsed.data.source.filename) ||
+        !(options.imageExists ?? existsSync)(filepath)
+      ) {
         throw new HttpError(404, 'SOURCE_IMAGE_NOT_FOUND', 'Recipe source image not found')
       }
     }
@@ -720,6 +778,9 @@ export async function handleApiRoute(
     if (!filename) throw new HttpError(400, 'MISSING_FILENAME', 'filename is required')
     const filepath = resolveGeneratedImagePath(workspaceId, filename)
     if (!filepath) throw new HttpError(400, 'INVALID_PATH', 'Invalid image path')
+    if (repository.isImageDeleted(workspaceId, filename)) {
+      throw new HttpError(410, 'IMAGE_DELETED', 'Image has been deleted')
+    }
     if (!existsSync(filepath)) throw new HttpError(404, 'NOT_FOUND', 'Image not found')
 
     try {
@@ -738,8 +799,55 @@ export async function handleApiRoute(
     const filename = url.searchParams.get('filename') ?? ''
     const filepath = resolveGeneratedImagePath(workspaceId, filename)
     if (!filepath) throw new HttpError(400, 'INVALID_PATH', 'Invalid image path')
+    if (repository.isImageDeleted(workspaceId, filename)) {
+      throw new HttpError(410, 'IMAGE_DELETED', 'Image has been deleted')
+    }
     if (!existsSync(filepath)) throw new HttpError(404, 'NOT_FOUND', 'Image not found')
     serveFile(res, filepath)
+    return true
+  }
+
+  if (method === 'DELETE' && url.pathname === '/api/library/images') {
+    const parsed = deleteStoredImageSchema.safeParse(await readBody(req))
+    if (!parsed.success) {
+      json(res, 400, {
+        error: 'Image deletion parameters are invalid',
+        code: 'VALIDATION_ERROR',
+        details: parsed.error.issues.map((issue) => ({
+          path: issue.path.join('.'),
+          message: issue.message,
+        })),
+      } satisfies ErrorResponse)
+      return true
+    }
+
+    const { workspaceId, filename } = parsed.data
+    const filepath = resolveGeneratedImagePath(workspaceId, filename)
+    if (!filepath) throw new HttpError(400, 'INVALID_PATH', 'Invalid image path')
+    const pathExists = options.imageExists ?? existsSync
+    if (!repository.hasImageArtifact(workspaceId, filename) && !pathExists(filepath)) {
+      throw new HttpError(404, 'NOT_FOUND', 'Image not found')
+    }
+
+    const deletion = repository.markImageDeleted(workspaceId, filename)
+    let cleanupPending = deletion.cleanupPending
+    if (cleanupPending || pathExists(filepath)) {
+      cleanupPending = await cleanDeletedImage(
+        repository,
+        workspaceId,
+        filename,
+        options.deleteImageFiles ?? deleteGeneratedImageFiles,
+      )
+    }
+    const response: DeleteStoredImageResponse = {
+      ok: true,
+      workspaceId,
+      filename,
+      deletedAt: deletion.deletedAt,
+      affectedJobIds: deletion.affectedJobIds,
+      cleanupPending,
+    }
+    json(res, 200, response)
     return true
   }
 
@@ -780,7 +888,11 @@ export async function handleApiRoute(
     if (!isWorkspaceId(workspaceId)) {
       throw new HttpError(400, 'INVALID_WORKSPACE', 'Invalid workspaceId')
     }
-    json(res, 200, { entries: await loadHistory(workspaceId) })
+    const deletedFilenames = repository.listDeletedImageFilenames(workspaceId)
+    const entries = (await loadHistory(workspaceId)).filter((entry) => (
+      !deletedFilenames.has(entry.filename)
+    ))
+    json(res, 200, { entries })
     return true
   }
 
@@ -803,6 +915,8 @@ export function apiPlugin(): Plugin {
       )
       const storageAbortController = new AbortController()
       const storageWarmup = (async () => {
+        await retryPendingImageDeletions(repository, storageAbortController.signal)
+        if (storageAbortController.signal.aborted) return
         await libraryIndexer.start()
         if (!storageAbortController.signal.aborted) {
           await migrateExistingThumbnails(storageAbortController.signal)
@@ -816,7 +930,7 @@ export function apiPlugin(): Plugin {
       server.middlewares.use('/images', (req: IncomingMessage, res: ServerResponse, next) => {
         if (req.method !== 'GET') return next()
         try {
-          handleImageRoute(req, res)
+          handleImageRoute(req, res, repository)
         } catch (error) {
           sendRouteError(res, error)
         }

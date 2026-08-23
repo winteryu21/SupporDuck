@@ -16,6 +16,7 @@ import {
   RefreshCw,
   RotateCcw,
   Star,
+  Trash2,
   TriangleAlert,
   X,
 } from 'lucide-react'
@@ -38,6 +39,7 @@ import {
 } from '../../shared/prompt-integrity.ts'
 import { apiOpenImageFolder, getImageUrl, getThumbUrl } from '../../api/client.ts'
 import { SaveRecipeDialog } from '../common/SaveRecipeDialog.tsx'
+import { ConfirmDialog } from '../common/ConfirmDialog.tsx'
 import { ImageInfoPanel } from './ImageInfoPanel.tsx'
 import { RequestInfoPanel } from './RequestInfoPanel.tsx'
 import { PromptComparisonDialog } from './PromptComparisonDialog.tsx'
@@ -142,6 +144,7 @@ function jobParams(job: RequestItem): GenerateParams {
 }
 
 type PromptComparisonState = {
+  key: string
   sentPrompt: string
   revisedPrompt: string
   imageNumber: number
@@ -183,7 +186,7 @@ function galleryViewForItem(
   job: RequestItem,
   item: RequestItem['items'][number],
 ): GalleryView | null {
-  if (!item.image) return null
+  if (!item.image || item.imageDeletedAt !== null && item.imageDeletedAt !== undefined) return null
   return {
     filename: item.image.filename,
     workspaceId: job.workspaceId,
@@ -197,6 +200,8 @@ function galleryViewForItem(
     actualFormat: item.image.format,
     warningCodes: item.image.warningCodes,
     referenceCount: job.request.referenceCount,
+    sourceJobId: job.id,
+    ...(job.batch ? { sourceBatchId: job.batch.id } : {}),
   }
 }
 
@@ -206,11 +211,26 @@ function promptComparisonForItem(
 ): PromptComparisonState | null {
   if (!item.image?.revisedPrompt) return null
   return {
+    key: `${job.id}:${item.id}`,
     sentPrompt: job.request.approvedPrompt,
     revisedPrompt: item.image.revisedPrompt,
     imageNumber: item.index + 1,
     ...(job.batch ? { runNumber: job.batch.index + 1 } : {}),
   }
+}
+
+function promptComparisonsForJobs(jobs: RequestItem[]): PromptComparisonState[] {
+  return [...jobs]
+    .sort((left, right) => (
+      (left.batch?.index ?? 0) - (right.batch?.index ?? 0) || left.seq - right.seq
+    ))
+    .flatMap((job) => [...job.items]
+      .sort((left, right) => left.index - right.index)
+      .flatMap((item) => {
+        if (itemPromptIntegrity(job, item) !== 'revised') return []
+        const comparison = promptComparisonForItem(job, item)
+        return comparison ? [comparison] : []
+      }))
 }
 
 function firstBatchResult(jobs: RequestItem[]): {
@@ -220,7 +240,7 @@ function firstBatchResult(jobs: RequestItem[]): {
   let first: { job: RequestItem; item: RequestItem['items'][number] } | null = null
   for (const job of jobs) {
     for (const item of job.items) {
-      if (!item.image) continue
+      if (!item.image || item.imageDeletedAt !== null && item.imageDeletedAt !== undefined) continue
       if (!first) {
         first = { job, item }
         continue
@@ -363,7 +383,7 @@ function BatchOverview({
   const cancelBatch = useRequestStore((state) => state.cancelBatch)
   const retryRequest = useRequestStore((state) => state.retryRequest)
   const [showInfo, setShowInfo] = useState(false)
-  const [comparison, setComparison] = useState<PromptComparisonState | null>(null)
+  const [comparisonKey, setComparisonKey] = useState<string | null>(null)
   const first = jobs[0]
   const batch = first.batch
   const progress = aggregateJobProgress(jobs)
@@ -374,6 +394,11 @@ function BatchOverview({
   const minimumMatrixWidth = 112 + imagesPerRun * 80
   const firstResult = firstBatchResult(jobs)
   const galleryEntries = useMemo(() => batchGalleryViews(jobs), [jobs])
+  const comparisons = useMemo(() => promptComparisonsForJobs(jobs), [jobs])
+  const comparisonIndex = comparisonKey === null
+    ? -1
+    : comparisons.findIndex((entry) => entry.key === comparisonKey)
+  const comparison = comparisonIndex >= 0 ? comparisons[comparisonIndex] : null
 
   if (!batch) return <JobViewer job={first} />
 
@@ -387,7 +412,7 @@ function BatchOverview({
 
   const openComparison = (job: RequestItem, item: RequestItem['items'][number]) => {
     const next = promptComparisonForItem(job, item)
-    if (next) setComparison(next)
+    if (next) setComparisonKey(next.key)
   }
 
   return (
@@ -456,9 +481,7 @@ function BatchOverview({
               disabled={integrity.revised === 0}
               title={integrity.revised > 0 ? 'Compare a provider-revised prompt' : undefined}
               onClick={() => {
-                const revised = jobs.flatMap((job) => job.items.map((item) => ({ job, item })))
-                  .find(({ job, item }) => itemPromptIntegrity(job, item) === 'revised')
-                if (revised) openComparison(revised.job, revised.item)
+                if (comparisons[0]) setComparisonKey(comparisons[0].key)
               }}
             >
               <span>Sent as written</span>
@@ -520,7 +543,12 @@ function BatchOverview({
           revisedPrompt={comparison.revisedPrompt}
           imageNumber={comparison.imageNumber}
           runNumber={comparison.runNumber}
-          onClose={() => setComparison(null)}
+          navigation={{
+            index: comparisonIndex,
+            total: comparisons.length,
+            onNavigate: (index) => setComparisonKey(comparisons[index]?.key ?? null),
+          }}
+          onClose={() => setComparisonKey(null)}
         />
       )}
     </div>
@@ -623,17 +651,21 @@ function BatchRunRow({
       >
         {job.items.map((item) => {
           const image = item.image
+          const imageDeleted = item.imageDeletedAt !== null && item.imageDeletedAt !== undefined
+          const imageAvailable = image !== null && !imageDeleted
           const integrity = itemPromptIntegrity(job, item)
-          const label = `Run ${runNumber}, image ${item.index + 1}, ${itemStatusLabel(item.status)}`
+          const label = imageDeleted
+            ? `Run ${runNumber}, image ${item.index + 1}, deleted`
+            : `Run ${runNumber}, image ${item.index + 1}, ${itemStatusLabel(item.status)}`
           return (
             <div
               key={item.id}
-              className={`${styles.batchSlot} ${jobItemStateClass(item.status)} ${image ? styles.batchSlotReady : ''}`}
+              className={`${styles.batchSlot} ${jobItemStateClass(item.status)} ${imageAvailable ? styles.batchSlotReady : ''} ${imageDeleted ? styles.batchSlotDeleted : ''}`}
               style={{ aspectRatio }}
               aria-label={label}
               title={item.error ?? label}
             >
-              {image ? (
+              {imageAvailable ? (
                 <button
                   className={styles.batchSlotOpen}
                   type="button"
@@ -650,11 +682,13 @@ function BatchRunRow({
                 </button>
               ) : (
                 <div className={styles.batchSlotPending}>
-                  {(item.status === 'running' || item.status === 'retry_wait') && (
+                  {imageDeleted ? (
+                    <Trash2 size={16} aria-hidden="true" />
+                  ) : (item.status === 'running' || item.status === 'retry_wait') && (
                     <LoaderCircle className={styles.inlineSpinner} size={16} aria-hidden="true" />
                   )}
-                  <span>{itemStatusLabel(item.status)}</span>
-                  {item.status === 'retry_wait' && <small>{item.attempt}/{item.maxRetries}</small>}
+                  <span>{imageDeleted ? 'Deleted' : itemStatusLabel(item.status)}</span>
+                  {!imageDeleted && item.status === 'retry_wait' && <small>{item.attempt}/{item.maxRetries}</small>}
                 </div>
               )}
               <span className={styles.batchSlotIndex}>{item.index + 1}</span>
@@ -670,7 +704,7 @@ function BatchRunRow({
                     <FileDiff size={12} aria-hidden="true" />
                   </button>
                 )}
-                {image?.warningCodes.includes('OUTPUT_SIZE_MISMATCH') && (
+                {imageAvailable && image.warningCodes.includes('OUTPUT_SIZE_MISMATCH') && (
                   <span className={styles.batchWarningBadge} title="Output size mismatch">
                     <TriangleAlert size={12} aria-hidden="true" />
                   </span>
@@ -696,12 +730,13 @@ function JobViewer({
   onShowAllRuns?: () => void
 }) {
   const setGalleryView = useRequestStore((state) => state.setGalleryView)
+  const setGalleryEntries = useRequestStore((state) => state.setGalleryEntries)
   const cancelRequest = useRequestStore((state) => state.cancelRequest)
   const cancelBatch = useRequestStore((state) => state.cancelBatch)
   const retryRequest = useRequestStore((state) => state.retryRequest)
   const [showInfo, setShowInfo] = useState(false)
-  const [comparison, setComparison] = useState<PromptComparisonState | null>(null)
-  const groupedJobs = batchJobs ?? [job]
+  const [comparisonKey, setComparisonKey] = useState<string | null>(null)
+  const groupedJobs = useMemo(() => batchJobs ?? [job], [batchJobs, job])
   const groupedProgress = batchJobs ? aggregateJobProgress(batchJobs) : job.progress
   const batchDisplay = batchJobs ? batchDisplayState(batchJobs, groupedProgress) : null
   const active = batchDisplay?.active ?? isJobActive(job)
@@ -718,15 +753,24 @@ function JobViewer({
   const jobActive = isJobActive(job)
   const hasUnfinished = job.progress.failed + job.progress.cancelled + job.progress.interrupted > 0
   const safetyBlocked = job.errorCode === 'SAFETY_REFUSAL' || job.errorCode === 'MODERATION_BLOCKED'
+  const comparisons = useMemo(() => promptComparisonsForJobs(groupedJobs), [groupedJobs])
+  const galleryEntries = useMemo(() => batchGalleryViews(groupedJobs), [groupedJobs])
+  const comparisonIndex = comparisonKey === null
+    ? -1
+    : comparisons.findIndex((entry) => entry.key === comparisonKey)
+  const comparison = comparisonIndex >= 0 ? comparisons[comparisonIndex] : null
 
   const openComparison = (entry: RequestItem, item: RequestItem['items'][number]) => {
     const next = promptComparisonForItem(entry, item)
-    if (next) setComparison(next)
+    if (next) setComparisonKey(next.key)
   }
 
   const openImage = (item: RequestItem['items'][number]) => {
     const view = galleryViewForItem(job, item)
-    if (view) setGalleryView(view)
+    if (view) {
+      setGalleryEntries(galleryEntries)
+      setGalleryView(view)
+    }
   }
 
   return (
@@ -840,9 +884,7 @@ function JobViewer({
               disabled={integrity.revised === 0}
               title={integrity.revised > 0 ? 'Compare a provider-revised prompt' : undefined}
               onClick={() => {
-                const revised = groupedJobs.flatMap((entry) => entry.items.map((item) => ({ entry, item })))
-                  .find(({ entry, item }) => itemPromptIntegrity(entry, item) === 'revised')
-                if (revised) openComparison(revised.entry, revised.item)
+                if (comparisons[0]) setComparisonKey(comparisons[0].key)
               }}
             >
               <span>Sent as written</span>
@@ -873,28 +915,34 @@ function JobViewer({
         <div className={styles.itemGrid}>
           {job.items.map((item) => {
             const image = item.image
+            const imageDeleted = item.imageDeletedAt !== null && item.imageDeletedAt !== undefined
+            const imageAvailable = image !== null && !imageDeleted
             const promptIntegrity = itemPromptIntegrity(job, item)
-            const itemLabel = image
+            const itemLabel = imageDeleted
+              ? `Image ${item.index + 1}, deleted`
+              : imageAvailable
               ? `Image ${item.index + 1}, completed`
               : `Image ${item.index + 1}, ${item.status.replace('_', ' ')}`
             return (
               <div
                 key={item.id}
-                className={`${styles.jobItem} ${jobItemStateClass(item.status)} ${image ? styles.jobItemReady : ''}`}
+                className={`${styles.jobItem} ${jobItemStateClass(item.status)} ${imageAvailable ? styles.jobItemReady : ''} ${imageDeleted ? styles.jobItemDeleted : ''}`}
                 style={{ aspectRatio }}
-                role={image ? 'button' : undefined}
-                tabIndex={image ? 0 : undefined}
+                role={imageAvailable ? 'button' : undefined}
+                tabIndex={imageAvailable ? 0 : undefined}
                 aria-label={itemLabel}
-                onClick={() => openImage(item)}
+                onClick={() => {
+                  if (imageAvailable) openImage(item)
+                }}
                 onKeyDown={(event) => {
                   if (event.target !== event.currentTarget) return
-                  if (image && (event.key === 'Enter' || event.key === ' ')) {
+                  if (imageAvailable && (event.key === 'Enter' || event.key === ' ')) {
                     event.preventDefault()
                     openImage(item)
                   }
                 }}
               >
-                {image ? (
+                {imageAvailable ? (
                   <img
                     src={getThumbUrl(job.workspaceId, image.filename)}
                     alt={job.prompt}
@@ -904,12 +952,14 @@ function JobViewer({
                   />
                 ) : (
                   <div className={styles.itemPending}>
-                    {(item.status === 'running' || item.status === 'retry_wait') && (
+                    {imageDeleted ? (
+                      <Trash2 size={20} aria-hidden="true" />
+                    ) : (item.status === 'running' || item.status === 'retry_wait') && (
                       <LoaderCircle className={styles.inlineSpinner} size={20} aria-hidden="true" />
                     )}
-                    <span>{itemStatusLabel(item.status)}</span>
-                    {item.status === 'retry_wait' && <small>Attempt {item.attempt}/{item.maxRetries}</small>}
-                    {item.error && <small title={item.error}>{item.error}</small>}
+                    <span>{imageDeleted ? 'Deleted' : itemStatusLabel(item.status)}</span>
+                    {!imageDeleted && item.status === 'retry_wait' && <small>Attempt {item.attempt}/{item.maxRetries}</small>}
+                    {!imageDeleted && item.error && <small title={item.error}>{item.error}</small>}
                   </div>
                 )}
                 <span className={styles.itemIndex}>{item.index + 1}</span>
@@ -932,7 +982,7 @@ function JobViewer({
                       Not reported
                     </span>
                   )}
-                  {image?.warningCodes.includes('OUTPUT_SIZE_MISMATCH') && (
+                  {imageAvailable && image.warningCodes.includes('OUTPUT_SIZE_MISMATCH') && (
                     <span className={styles.mismatchBadge}>Size mismatch</span>
                   )}
                 </span>
@@ -957,7 +1007,12 @@ function JobViewer({
           revisedPrompt={comparison.revisedPrompt}
           imageNumber={comparison.imageNumber}
           runNumber={comparison.runNumber}
-          onClose={() => setComparison(null)}
+          navigation={{
+            index: comparisonIndex,
+            total: comparisons.length,
+            onNavigate: (index) => setComparisonKey(comparisons[index]?.key ?? null),
+          }}
+          onClose={() => setComparisonKey(null)}
         />
       )}
     </div>
@@ -967,10 +1022,13 @@ function JobViewer({
 function GalleryImageViewer({ view }: { view: GalleryView }) {
   const navigateGallery = useRequestStore((state) => state.navigateGallery)
   const galleryEntries = useRequestStore((state) => state.galleryEntries)
+  const applyImageDeletion = useRequestStore((state) => state.applyImageDeletion)
+  const showGlobalNotice = useRequestStore((state) => state.showNotice)
   const favorites = useLibraryStore((state) => state.favorites)
   const pendingFavorites = useLibraryStore((state) => state.pendingFavorites)
   const initializeLibrary = useLibraryStore((state) => state.initialize)
   const toggleFavorite = useLibraryStore((state) => state.toggleFavorite)
+  const deleteImage = useLibraryStore((state) => state.deleteImage)
   const src = getImageUrl(view.workspaceId, view.filename)
   const viewportRef = useRef<HTMLDivElement>(null)
   const preloadedImagesRef = useRef<HTMLImageElement[]>([])
@@ -983,6 +1041,8 @@ function GalleryImageViewer({ view }: { view: GalleryView }) {
   const [showInfo, setShowInfo] = useState(false)
   const [showPromptComparison, setShowPromptComparison] = useState(false)
   const [showSaveRecipe, setShowSaveRecipe] = useState(false)
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
+  const [deleting, setDeleting] = useState(false)
   const [pendingAction, setPendingAction] = useState<'folder' | 'download' | 'copy' | null>(null)
   const [notice, setNotice] = useState<{ message: string; error: boolean } | null>(null)
   const favoriteKey = imageLibraryKey(view.workspaceId, view.filename)
@@ -1065,6 +1125,32 @@ function GalleryImageViewer({ view }: { view: GalleryView }) {
       })
     }
   }, [toggleFavorite, view.filename, view.workspaceId])
+
+  const handleDelete = useCallback(async () => {
+    setDeleting(true)
+    setNotice(null)
+    try {
+      const result = await deleteImage(view.workspaceId, view.filename)
+      setShowDeleteConfirm(false)
+      setShowInfo(false)
+      setShowPromptComparison(false)
+      setShowSaveRecipe(false)
+      applyImageDeletion(view.workspaceId, view.filename, result.deletedAt)
+      showGlobalNotice(
+        result.cleanupPending
+          ? 'Image removed. Local file cleanup will retry when SupporDuck starts.'
+          : 'Image permanently deleted',
+        result.cleanupPending ? 'info' : 'success',
+      )
+    } catch (error) {
+      setNotice({
+        message: error instanceof Error ? error.message : 'Failed to delete image',
+        error: true,
+      })
+    } finally {
+      setDeleting(false)
+    }
+  }, [applyImageDeletion, deleteImage, showGlobalNotice, view.filename, view.workspaceId])
 
   const runAction = useCallback(async (
     action: 'folder' | 'download' | 'copy',
@@ -1149,39 +1235,53 @@ function GalleryImageViewer({ view }: { view: GalleryView }) {
         <div className={styles.toolbarActions}>
           <ToolbarButton
             label={isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}
-            disabled={favoritePending}
+            disabled={favoritePending || deleting}
             onClick={() => { void handleFavorite() }}
           >
             {favoritePending
               ? <LoaderCircle className={styles.inlineSpinner} size={17} aria-hidden="true" />
               : <Star size={17} fill={isFavorite ? 'currentColor' : 'none'} aria-hidden="true" />}
           </ToolbarButton>
-          <ToolbarButton label="Save as recipe" onClick={() => setShowSaveRecipe(true)}>
+          <ToolbarButton
+            label="Save as recipe"
+            disabled={deleting}
+            onClick={() => setShowSaveRecipe(true)}
+          >
             <BookmarkPlus size={17} aria-hidden="true" />
           </ToolbarButton>
           <ToolbarButton
             label="Download image"
-            disabled={pendingAction !== null}
+            disabled={pendingAction !== null || deleting}
             onClick={() => { void runAction('download') }}
           >
             <Download size={17} aria-hidden="true" />
           </ToolbarButton>
           <ToolbarButton
             label="Copy image"
-            disabled={pendingAction !== null}
+            disabled={pendingAction !== null || deleting}
             onClick={() => { void runAction('copy') }}
           >
             <Copy size={17} aria-hidden="true" />
           </ToolbarButton>
           <ToolbarButton
             label="Open containing folder"
-            disabled={pendingAction !== null}
+            disabled={pendingAction !== null || deleting}
             onClick={() => { void runAction('folder') }}
           >
             <FolderOpen size={17} aria-hidden="true" />
           </ToolbarButton>
           <ToolbarButton label="Image information" onClick={() => setShowInfo((visible) => !visible)}>
             <Info size={17} aria-hidden="true" />
+          </ToolbarButton>
+          <ToolbarButton
+            label="Delete image"
+            disabled={pendingAction !== null || deleting}
+            danger
+            onClick={() => setShowDeleteConfirm(true)}
+          >
+            {deleting
+              ? <LoaderCircle className={styles.inlineSpinner} size={17} aria-hidden="true" />
+              : <Trash2 size={17} aria-hidden="true" />}
           </ToolbarButton>
         </div>
       </div>
@@ -1275,6 +1375,16 @@ function GalleryImageViewer({ view }: { view: GalleryView }) {
             setShowSaveRecipe(false)
             setNotice({ message: `Saved “${recipe.name}” to Recipes`, error: false })
           }}
+        />
+      )}
+      {showDeleteConfirm && (
+        <ConfirmDialog
+          title="Permanently delete image?"
+          message="The full-resolution image, metadata, and thumbnail will be deleted. Its request slot will remain as Deleted. This cannot be undone."
+          confirmLabel={deleting ? 'Deleting...' : 'Delete image'}
+          disabled={deleting}
+          onConfirm={() => { void handleDelete() }}
+          onClose={() => setShowDeleteConfirm(false)}
         />
       )}
     </div>

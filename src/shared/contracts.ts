@@ -244,6 +244,15 @@ export type LibraryImagesResponse = {
   index: LibraryIndexState
 }
 
+export type DeleteStoredImageResponse = {
+  ok: true
+  workspaceId: string | null
+  filename: string
+  deletedAt: number
+  affectedJobIds: string[]
+  cleanupPending: boolean
+}
+
 export type GenerationJobItem = {
   id: string
   index: number
@@ -255,6 +264,7 @@ export type GenerationJobItem = {
   errorCode: string | null
   retryable: boolean
   image: GeneratedImage | null
+  imageDeletedAt: number | null
   startedAt: number | null
   completedAt: number | null
 }

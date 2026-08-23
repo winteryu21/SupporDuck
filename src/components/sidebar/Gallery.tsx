@@ -28,6 +28,7 @@ export function Gallery() {
   const navigateGallery = useRequestStore((s) => s.navigateGallery)
   const favorites = useLibraryStore((state) => state.favorites)
   const initializeLibrary = useLibraryStore((state) => state.initialize)
+  const imageRevision = useLibraryStore((state) => state.imageRevision)
 
   const [entries, setEntries] = useState<LibraryImageSummary[]>([])
   const [loading, setLoading] = useState(false)
@@ -69,7 +70,7 @@ export function Gallery() {
       void initializeLibrary()
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [completedCount, initializeLibrary, loadEntries])
+  }, [completedCount, imageRevision, initializeLibrary, loadEntries])
 
   useEffect(() => {
     if (!indexing) return

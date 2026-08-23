@@ -435,6 +435,63 @@ describe('durable job API', () => {
     await expect(invalid.json()).resolves.toMatchObject({ code: 'INVALID_LIBRARY_QUERY' })
   })
 
+  it('permanently deletes an image artifact while retaining its completed request slot', async () => {
+    const cleaned: Array<{ workspaceId: string | null; filename: string }> = []
+    const baseUrl = await startApi({
+      imageExists: () => true,
+      deleteImageFiles: async (workspaceId, filename) => {
+        cleaned.push({ workspaceId, filename })
+      },
+    })
+    const filename = 'completed-result.png'
+    const job = repository!.createJob(generateRequestSchema.parse({
+      prompt: 'A completed image to delete',
+      approvedPrompt: 'A completed image to delete',
+      promptMode: 'preserve',
+      moderation: 'low',
+      orchestratorModel: 'gpt-5.6-terra',
+      workspaceId: 'ws_library',
+      n: 1,
+    }), { id: 'job_delete_image' })
+    const claim = repository!.claimNextItem(null)
+    repository!.completeItem(claim!.itemId, { ...unusedImage, filename })
+    repository!.setImageFavorite('ws_library', filename, true)
+
+    const response = await fetch(`${baseUrl}/api/library/images`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workspaceId: 'ws_library', filename }),
+    })
+    expect(response.status).toBe(200)
+    const deleted = await response.json()
+    expect(deleted).toMatchObject({
+      ok: true,
+      workspaceId: 'ws_library',
+      filename,
+      affectedJobIds: [job.id],
+      cleanupPending: false,
+    })
+    expect(cleaned).toEqual([{ workspaceId: 'ws_library', filename }])
+    expect(repository!.getJob(job.id)).toMatchObject({
+      status: 'completed',
+      progress: { succeeded: 1, failed: 0 },
+      images: [],
+      items: [expect.objectContaining({
+        image: expect.objectContaining({ filename }),
+        imageDeletedAt: deleted.deletedAt,
+      })],
+    })
+    expect(repository!.listImageFavorites()).toEqual([])
+    expect(repository!.listLibraryImages({ workspaceId: 'ws_library' }).total).toBe(0)
+
+    const invalid = await fetch(`${baseUrl}/api/library/images`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workspaceId: 'ws_library', filename: '../completed-result.png' }),
+    })
+    expect(invalid.status).toBe(400)
+  })
+
   it('stores favorites and reusable prompt recipes through the library API', async () => {
     const metadata: ImageMeta = {
       schemaVersion: 5,
