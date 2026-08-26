@@ -1,7 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'http'
 import type { Plugin } from 'vite'
 import { createReadStream, existsSync } from 'fs'
-import { spawn } from 'child_process'
 import { basename, dirname, isAbsolute, relative, resolve } from 'path'
 import { z } from 'zod'
 import {
@@ -35,6 +34,7 @@ import {
   migrateExistingThumbnails,
   type ImageMeta,
 } from './file-storage.ts'
+import { openInFileManager } from './file-manager.ts'
 import { GenerationService } from './generation-service.ts'
 import { JobRepository, type LegacyJobImport } from './job-repository.ts'
 import { JobRunner } from './job-runner.ts'
@@ -145,35 +145,6 @@ function sendRouteError(res: ServerResponse, error: unknown): void {
   const message = error instanceof Error ? error.message : String(error)
   console.error('[api] Request failed:', error)
   json(res, 500, { error: message, code: 'INTERNAL_ERROR' } satisfies ErrorResponse)
-}
-
-/** Spawn a detached desktop command and resolve only after the process starts. */
-function spawnDetached(command: string, args: string[]): Promise<void> {
-  return new Promise((resolveSpawn, reject) => {
-    const child = spawn(command, args, {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-      shell: false,
-    })
-
-    child.once('error', reject)
-    child.once('spawn', () => {
-      child.unref()
-      resolveSpawn()
-    })
-  })
-}
-
-/** Open a file manager window with the generated image selected when supported. */
-function openInFileManager(filepath: string): Promise<void> {
-  if (process.platform === 'win32') {
-    return spawnDetached('explorer.exe', [`/select,${filepath}`])
-  }
-  if (process.platform === 'darwin') {
-    return spawnDetached('open', ['-R', filepath])
-  }
-  return spawnDetached('xdg-open', [dirname(filepath)])
 }
 
 function isWorkspaceId(value: string | null): boolean {
@@ -399,6 +370,7 @@ export type ApiRouteOptions = {
   imageExists?: (path: string) => boolean
   loadImageMetadata?: (workspaceId: string | null, filename: string) => Promise<ImageMeta | null>
   libraryIndexState?: () => LibraryIndexState
+  openImageFolder?: (filepath: string) => Promise<void>
 }
 
 export async function handleApiRoute(
@@ -885,10 +857,12 @@ export async function handleApiRoute(
     if (repository.isImageDeleted(workspaceId, filename)) {
       throw new HttpError(410, 'IMAGE_DELETED', 'Image has been deleted')
     }
-    if (!existsSync(filepath)) throw new HttpError(404, 'NOT_FOUND', 'Image not found')
+    if (!(options.imageExists ?? existsSync)(filepath)) {
+      throw new HttpError(404, 'NOT_FOUND', 'Image not found')
+    }
 
     try {
-      await openInFileManager(filepath)
+      await (options.openImageFolder ?? openInFileManager)(filepath)
       console.log(`[storage] Opened folder for ${filename}`)
       json(res, 200, { ok: true })
     } catch (error) {

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createServer, type Server } from 'http'
 import type { AddressInfo } from 'net'
 import {
@@ -7,7 +7,12 @@ import {
   type GeneratedImage,
   type LibraryImageSummary,
 } from '../shared/contracts.ts'
-import { buildCapabilities, handleApiRoute, type ApiRouteOptions } from './api-plugin.ts'
+import {
+  buildCapabilities,
+  handleApiRoute,
+  type ApiRouteOptions,
+} from './api-plugin.ts'
+import { buildFileManagerCommand } from './file-manager.ts'
 import type { ImageMeta } from './file-storage.ts'
 import { JobRepository } from './job-repository.ts'
 import { JobRunner } from './job-runner.ts'
@@ -100,6 +105,52 @@ async function startApi(options: ApiRouteOptions = {}): Promise<string> {
 }
 
 describe('durable job API', () => {
+  it('builds native file-manager commands with Windows file selection', () => {
+    const filepath = 'C:\\Users\\Example User\\image.png'
+    expect(buildFileManagerCommand(filepath, 'win32')).toEqual({
+      command: 'explorer.exe',
+      args: ['/select,', filepath],
+    })
+    expect(buildFileManagerCommand('/Users/example/image.png', 'darwin')).toEqual({
+      command: 'open',
+      args: ['-R', '/Users/example/image.png'],
+    })
+    expect(buildFileManagerCommand('/home/example/image.png', 'linux')).toEqual({
+      command: 'xdg-open',
+      args: ['/home/example'],
+    })
+  })
+
+  it('opens an image folder only after validating the stored image', async () => {
+    const opened: string[] = []
+    let failLaunch = false
+    const baseUrl = await startApi({
+      imageExists: () => true,
+      openImageFolder: async (filepath) => {
+        if (failLaunch) throw new Error('Explorer unavailable')
+        opened.push(filepath)
+      },
+    })
+
+    const open = () => fetch(`${baseUrl}/api/open-folder`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workspaceId: 'ws_test', filename: 'result.png' }),
+    })
+    const response = await open()
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({ ok: true })
+    expect(opened).toHaveLength(1)
+    expect(opened[0]).toMatch(/[\\/]generated[\\/]ws_test[\\/]result\.png$/)
+
+    failLaunch = true
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const failed = await open()
+    errorLog.mockRestore()
+    expect(failed.status).toBe(500)
+    await expect(failed.json()).resolves.toMatchObject({ code: 'OPEN_FOLDER_FAILED' })
+  })
+
   it('reports only provider orchestrators in Terra, Sol, Luna priority order', () => {
     expect(buildCapabilities([
       'gpt-5.5',
