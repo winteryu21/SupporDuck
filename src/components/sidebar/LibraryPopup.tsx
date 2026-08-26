@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BookOpen,
+  Check,
+  FolderOpen,
   Image as ImageIcon,
+  Inbox,
   LoaderCircle,
   Search,
   Star,
+  Tags,
   Trash2,
   X,
 } from 'lucide-react'
@@ -17,6 +21,7 @@ import {
 import { imageLibraryKey, useLibraryStore } from '../../stores/useLibraryStore.ts'
 import { recipeToComposerRestore } from '../../shared/recipes.ts'
 import type { LibraryIndexState, LibrarySort, PromptRecipe } from '../../shared/contracts.ts'
+import { OrganizationDialog } from '../common/OrganizationDialog.tsx'
 import {
   apiLoadLibraryImages,
   getThumbUrl,
@@ -38,6 +43,8 @@ type LibraryListEntry = {
   workspaceId: string | null
   prompt: string
   resolution: string
+  tagIds: string[]
+  collectionIds: string[]
   view: GalleryView
 }
 
@@ -47,6 +54,10 @@ export type LibraryImageSelection = {
   nextCursor: string | null
   query: string
   sort: LibrarySort
+  allWorkspaces: boolean
+  tagIds: string[]
+  collectionIds: string[]
+  untagged: boolean
 }
 
 function summaryToListEntry(entry: LibraryImageSummary): LibraryListEntry {
@@ -55,6 +66,8 @@ function summaryToListEntry(entry: LibraryImageSummary): LibraryListEntry {
     workspaceId: entry.workspaceId,
     prompt: entry.prompt,
     resolution: entry.requestedSize,
+    tagIds: entry.tagIds,
+    collectionIds: entry.collectionIds,
     view: librarySummaryToGalleryView(entry),
   }
 }
@@ -65,6 +78,8 @@ function historyToListEntry(entry: HistoryEntry): LibraryListEntry {
     workspaceId: entry.workspaceId,
     prompt: entry.userPrompt || entry.prompt,
     resolution: entry.request?.size ?? entry.requested?.size ?? entry.size ?? 'auto',
+    tagIds: [],
+    collectionIds: [],
     view: entryToGalleryView(entry),
   }
 }
@@ -100,12 +115,17 @@ export function LibraryPopup({
   const showNotice = useRequestStore((state) => state.showNotice)
   const favorites = useLibraryStore((state) => state.favorites)
   const recipes = useLibraryStore((state) => state.recipes)
+  const tags = useLibraryStore((state) => state.tags)
+  const collections = useLibraryStore((state) => state.collections)
+  const imageRevision = useLibraryStore((state) => state.imageRevision)
   const libraryLoading = useLibraryStore((state) => state.loading)
   const libraryError = useLibraryStore((state) => state.error)
   const pendingFavorites = useLibraryStore((state) => state.pendingFavorites)
   const initializeLibrary = useLibraryStore((state) => state.initialize)
+  const refreshOrganization = useLibraryStore((state) => state.refreshOrganization)
   const toggleFavorite = useLibraryStore((state) => state.toggleFavorite)
   const deleteRecipe = useLibraryStore((state) => state.deleteRecipe)
+  const updateImageOrganization = useLibraryStore((state) => state.updateImageOrganization)
 
   const [entries, setEntries] = useState<LibraryImageSummary[]>([])
   const [total, setTotal] = useState(0)
@@ -121,6 +141,13 @@ export function LibraryPopup({
   const [search, setSearch] = useState('')
   const [imageQuery, setImageQuery] = useState('')
   const [sort, setSort] = useState<SortMode>('newest')
+  const [scope, setScope] = useState<'current' | 'all'>('current')
+  const [activeTagId, setActiveTagId] = useState<string | null>(null)
+  const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null)
+  const [unorganized, setUnorganized] = useState(false)
+  const [selectionMode, setSelectionMode] = useState(false)
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set())
+  const [organizationOpen, setOrganizationOpen] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [pendingLoad, setPendingLoad] = useState<PromptRecipe | null>(null)
   const [pendingDelete, setPendingDelete] = useState<PromptRecipe | null>(null)
@@ -129,6 +156,7 @@ export function LibraryPopup({
   const scrollRef = useRef<HTMLDivElement>(null)
   const loadEpochRef = useRef(0)
   const pageLoadingRef = useRef(false)
+  const imageRevisionRef = useRef(imageRevision)
   const [scrollTop, setScrollTop] = useState(0)
   const [containerHeight, setContainerHeight] = useState(0)
   const [cols, setCols] = useState(6)
@@ -149,9 +177,13 @@ export function LibraryPopup({
     try {
       const page = await apiLoadLibraryImages({
         workspaceId: activeId,
+        allWorkspaces: scope === 'all',
         limit: PAGE_SIZE,
         sort,
         query: imageQuery,
+        tagIds: activeTagId ? [activeTagId] : [],
+        collectionIds: activeCollectionId ? [activeCollectionId] : [],
+        untagged: unorganized,
       })
       if (epoch !== loadEpochRef.current) return
       setEntries(page.entries)
@@ -165,7 +197,7 @@ export function LibraryPopup({
     } finally {
       if (epoch === loadEpochRef.current) setLoading(false)
     }
-  }, [activeId, imageQuery, sort])
+  }, [activeCollectionId, activeId, activeTagId, imageQuery, scope, sort, unorganized])
 
   const loadMoreEntries = useCallback(async () => {
     if (!nextCursor || loading || pageLoadingRef.current) return
@@ -175,10 +207,14 @@ export function LibraryPopup({
     try {
       const page = await apiLoadLibraryImages({
         workspaceId: activeId,
+        allWorkspaces: scope === 'all',
         cursor: nextCursor,
         limit: PAGE_SIZE,
         sort,
         query: imageQuery,
+        tagIds: activeTagId ? [activeTagId] : [],
+        collectionIds: activeCollectionId ? [activeCollectionId] : [],
+        untagged: unorganized,
       })
       if (epoch !== loadEpochRef.current) return
       setEntries((current) => {
@@ -200,17 +236,36 @@ export function LibraryPopup({
         setLoadingMore(false)
       }
     }
-  }, [activeId, imageQuery, loading, nextCursor, sort])
+  }, [
+    activeCollectionId,
+    activeId,
+    activeTagId,
+    imageQuery,
+    loading,
+    nextCursor,
+    scope,
+    sort,
+    unorganized,
+  ])
 
   useEffect(() => {
     void initializeLibrary()
-  }, [initializeLibrary])
+    void refreshOrganization().catch(() => undefined)
+  }, [initializeLibrary, refreshOrganization])
 
   useEffect(() => {
     if (tab !== 'all') return
     const timer = window.setTimeout(() => { void loadEntries() }, 0)
     return () => window.clearTimeout(timer)
   }, [loadEntries, tab])
+
+  useEffect(() => {
+    if (imageRevisionRef.current === imageRevision) return
+    imageRevisionRef.current = imageRevision
+    if (tab !== 'all') return
+    const timer = window.setTimeout(() => { void loadEntries() }, 0)
+    return () => window.clearTimeout(timer)
+  }, [imageRevision, loadEntries, tab])
 
   useEffect(() => {
     if (
@@ -224,13 +279,18 @@ export function LibraryPopup({
   useEffect(() => {
     const handleKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
-      if (pendingLoad) setPendingLoad(null)
+      if (organizationOpen) setOrganizationOpen(false)
+      else if (pendingLoad) setPendingLoad(null)
       else if (pendingDelete) setPendingDelete(null)
+      else if (selectionMode) {
+        setSelectionMode(false)
+        setSelectedKeys(new Set())
+      }
       else onClose()
     }
     window.addEventListener('keydown', handleKey)
     return () => window.removeEventListener('keydown', handleKey)
-  }, [onClose, pendingDelete, pendingLoad])
+  }, [onClose, organizationOpen, pendingDelete, pendingLoad, selectionMode])
 
   useEffect(() => {
     const element = scrollRef.current
@@ -254,7 +314,15 @@ export function LibraryPopup({
     if (!scrollRef.current) return
     scrollRef.current.scrollTop = 0
     setScrollTop(0)
-  }, [search, sort, tab])
+  }, [activeCollectionId, activeTagId, scope, search, sort, tab, unorganized])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSelectedKeys(new Set())
+      if (tab === 'recipes') setSelectionMode(false)
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [activeCollectionId, activeTagId, scope, tab, unorganized])
 
   const favoriteKeys = useMemo(() => new Set(favorites.map((favorite) => (
     imageLibraryKey(favorite.workspaceId, favorite.filename)
@@ -281,6 +349,9 @@ export function LibraryPopup({
     if (sort === 'oldest') result = [...result].reverse()
     return result
   }, [allImageEntries, favoriteImageEntries, search, sort, tab])
+  const selectedEntries = useMemo(() => filteredEntries.filter((entry) => (
+    selectedKeys.has(imageLibraryKey(entry.workspaceId, entry.filename))
+  )), [filteredEntries, selectedKeys])
 
   const filteredRecipes = useMemo(() => {
     if (!search.trim()) return recipes
@@ -316,14 +387,75 @@ export function LibraryPopup({
   }
 
   const handleSelect = (entry: LibraryListEntry) => {
+    if (selectionMode) {
+      const key = imageLibraryKey(entry.workspaceId, entry.filename)
+      if (!selectedKeys.has(key) && selectedKeys.size >= 1_000) {
+        setActionError('You can organize up to 1,000 images at once')
+        return
+      }
+      setSelectedKeys((current) => {
+        const next = new Set(current)
+        if (next.has(key)) next.delete(key)
+        else next.add(key)
+        return next
+      })
+      return
+    }
     onSelectImage({
       view: entry.view,
       entries: filteredEntries.map((candidate) => candidate.view),
       nextCursor: tab === 'all' ? nextCursor : null,
       query: tab === 'all' ? imageQuery : '',
       sort,
+      allWorkspaces: tab === 'all' && scope === 'all',
+      tagIds: tab === 'all' && activeTagId ? [activeTagId] : [],
+      collectionIds: tab === 'all' && activeCollectionId ? [activeCollectionId] : [],
+      untagged: tab === 'all' && unorganized,
     })
     onClose()
+  }
+
+  const clearImageFilters = () => {
+    setActiveTagId(null)
+    setActiveCollectionId(null)
+    setUnorganized(false)
+  }
+
+  const selectLoadedEntries = () => {
+    const next = new Set<string>()
+    for (const entry of filteredEntries.slice(0, 1_000)) {
+      next.add(imageLibraryKey(entry.workspaceId, entry.filename))
+    }
+    setSelectedKeys(next)
+    if (filteredEntries.length > 1_000) {
+      setActionError('Selected the first 1,000 loaded images')
+    }
+  }
+
+  const saveBulkOrganization = async (selection: {
+    tagIds: string[]
+    collectionIds: string[]
+    operation: 'replace' | 'add' | 'remove'
+  }) => {
+    if (selectedEntries.length === 0 || selection.operation === 'replace') return
+    const adding = selection.operation === 'add'
+    await updateImageOrganization({
+      images: selectedEntries.map((entry) => ({
+        workspaceId: entry.workspaceId,
+        filename: entry.filename,
+      })),
+      addTagIds: adding ? selection.tagIds : [],
+      removeTagIds: adding ? [] : selection.tagIds,
+      addCollectionIds: adding ? selection.collectionIds : [],
+      removeCollectionIds: adding ? [] : selection.collectionIds,
+    })
+    setOrganizationOpen(false)
+    setSelectedKeys(new Set())
+    setSelectionMode(false)
+    showNotice(
+      `${adding ? 'Added' : 'Removed'} organization for ${selectedEntries.length} image${selectedEntries.length === 1 ? '' : 's'}`,
+      'success',
+    )
   }
 
   const handleToggleFavorite = async (entry: LibraryListEntry) => {
@@ -375,7 +507,7 @@ export function LibraryPopup({
     ? total
     : tab === 'recipes' ? filteredRecipes.length : filteredEntries.length
   const scopeLabel = tab === 'all'
-    ? activeWorkspace?.name ?? 'Scratchpad'
+    ? scope === 'all' ? 'All workspaces' : activeWorkspace?.name ?? 'Scratchpad'
     : tab === 'favorites' ? 'All workspaces' : 'Reusable setups'
   const imageLoading = tab === 'all' ? loading : libraryLoading
   const indexLabel = tab === 'all' && indexState.status === 'indexing'
@@ -417,6 +549,20 @@ export function LibraryPopup({
                 <option value="oldest">Oldest</option>
               </select>
             )}
+            {tab !== 'recipes' && (
+              <button
+                className={styles.selectButton}
+                type="button"
+                aria-pressed={selectionMode}
+                onClick={() => {
+                  setSelectionMode((current) => !current)
+                  setSelectedKeys(new Set())
+                }}
+              >
+                <Check size={15} aria-hidden="true" />
+                {selectionMode ? 'Done' : 'Select'}
+              </button>
+            )}
             <button className={styles.closeBtn} type="button" onClick={onClose} aria-label="Close" title="Close">
               <X size={18} aria-hidden="true" />
             </button>
@@ -439,70 +585,157 @@ export function LibraryPopup({
           <p className={styles.error} role="alert">{actionError ?? libraryError}</p>
         )}
 
-        <div
-          className={styles.gridContainer}
-          ref={scrollRef}
-          role="region"
-          aria-label={tab === 'recipes' ? 'Saved recipes' : 'Library images'}
-          onScroll={handleGridScroll}
-        >
-          {tab === 'recipes' ? (
-            <RecipeList
-              recipes={filteredRecipes}
-              loading={libraryLoading}
-              onLoad={requestRecipeLoad}
-              onDelete={setPendingDelete}
-            />
-          ) : (
-            <>
-              {imageLoading && filteredEntries.length === 0 && (
-                <p className={styles.empty}><LoaderCircle className={styles.spinner} size={18} aria-hidden="true" />Loading...</p>
-              )}
-              {!imageLoading && filteredEntries.length === 0 && (
-                <p className={styles.empty}>
-                  {search
-                    ? 'No matching images'
-                    : tab === 'favorites' ? 'No favorite images yet' : 'No images yet'}
-                </p>
-              )}
-              {filteredEntries.length > 0 && (
-                <div style={{ height: totalHeight, position: 'relative' }}>
-                  <div
-                    className={styles.grid}
-                    style={{
-                      position: 'absolute',
-                      top: topOffset,
-                      left: 0,
-                      right: 0,
-                      gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+        <div className={`${styles.libraryBody} ${tab !== 'all' ? styles.libraryBodySingle : ''}`}>
+          {tab === 'all' && (
+            <aside className={styles.filterRail} aria-label="Library filters">
+              <div className={styles.scopeControl} aria-label="Workspace scope">
+                <button type="button" aria-pressed={scope === 'current'} onClick={() => setScope('current')}>
+                  Workspace
+                </button>
+                <button type="button" aria-pressed={scope === 'all'} onClick={() => setScope('all')}>
+                  Everywhere
+                </button>
+              </div>
+              <nav className={styles.filterList} aria-label="Image organization">
+                <button
+                  type="button"
+                  aria-pressed={!unorganized && !activeCollectionId && !activeTagId}
+                  onClick={clearImageFilters}
+                >
+                  <ImageIcon size={14} aria-hidden="true" />
+                  <span>All images</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={unorganized}
+                  onClick={() => {
+                    setActiveTagId(null)
+                    setActiveCollectionId(null)
+                    setUnorganized(true)
+                  }}
+                >
+                  <Inbox size={14} aria-hidden="true" />
+                  <span>Unorganized</span>
+                </button>
+                <h3><FolderOpen size={14} aria-hidden="true" />Collections</h3>
+                {collections.map((collection) => (
+                  <button
+                    key={collection.id}
+                    type="button"
+                    aria-pressed={activeCollectionId === collection.id}
+                    title={collection.name}
+                    onClick={() => {
+                      setUnorganized(false)
+                      setActiveCollectionId((current) => current === collection.id ? null : collection.id)
                     }}
                   >
-                    {visibleEntries.map((entry) => {
-                      const key = imageLibraryKey(entry.workspaceId, entry.filename)
-                      return (
-                        <GalleryItem
-                          key={key}
-                          entry={entry}
-                          isSelected={selectedKey === key}
-                          favorite={favoriteKeys.has(key)}
-                          pending={Boolean(pendingFavorites[key])}
-                          onSelect={() => handleSelect(entry)}
-                          onToggleFavorite={() => { void handleToggleFavorite(entry) }}
-                        />
-                      )
-                    })}
-                  </div>
-                </div>
-              )}
-              {tab === 'all' && loadingMore && (
-                <p className={styles.loadingMore} role="status">
-                  <LoaderCircle className={styles.spinner} size={16} aria-hidden="true" />
-                  Loading more images...
-                </p>
-              )}
-            </>
+                    <span>{collection.name}</span>
+                    {scope === 'all' && <small>{collection.imageCount}</small>}
+                  </button>
+                ))}
+                <h3><Tags size={14} aria-hidden="true" />Tags</h3>
+                {tags.map((tag) => (
+                  <button
+                    key={tag.id}
+                    type="button"
+                    aria-pressed={activeTagId === tag.id}
+                    title={tag.name}
+                    onClick={() => {
+                      setUnorganized(false)
+                      setActiveTagId((current) => current === tag.id ? null : tag.id)
+                    }}
+                  >
+                    <span>{tag.name}</span>
+                    {scope === 'all' && <small>{tag.imageCount}</small>}
+                  </button>
+                ))}
+              </nav>
+            </aside>
           )}
+
+          <div
+            className={styles.gridContainer}
+            ref={scrollRef}
+            role="region"
+            aria-label={tab === 'recipes' ? 'Saved recipes' : 'Library images'}
+            onScroll={handleGridScroll}
+          >
+            {tab === 'recipes' ? (
+              <RecipeList
+                recipes={filteredRecipes}
+                loading={libraryLoading}
+                onLoad={requestRecipeLoad}
+                onDelete={setPendingDelete}
+              />
+            ) : (
+              <>
+                {imageLoading && filteredEntries.length === 0 && (
+                  <p className={styles.empty}><LoaderCircle className={styles.spinner} size={18} aria-hidden="true" />Loading...</p>
+                )}
+                {!imageLoading && filteredEntries.length === 0 && (
+                  <p className={styles.empty}>
+                    {search
+                      ? 'No matching images'
+                      : tab === 'favorites' ? 'No favorite images yet' : 'No images yet'}
+                  </p>
+                )}
+                {filteredEntries.length > 0 && (
+                  <div style={{ height: totalHeight, position: 'relative' }}>
+                    <div
+                      className={styles.grid}
+                      style={{
+                        position: 'absolute',
+                        top: topOffset,
+                        left: 0,
+                        right: 0,
+                        gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+                      }}
+                    >
+                      {visibleEntries.map((entry) => {
+                        const key = imageLibraryKey(entry.workspaceId, entry.filename)
+                        return (
+                          <GalleryItem
+                            key={key}
+                            entry={entry}
+                            isSelected={selectedKey === key}
+                            selectedForBulk={selectedKeys.has(key)}
+                            selectionMode={selectionMode}
+                            favorite={favoriteKeys.has(key)}
+                            pending={Boolean(pendingFavorites[key])}
+                            onSelect={() => handleSelect(entry)}
+                            onToggleFavorite={() => { void handleToggleFavorite(entry) }}
+                          />
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+                {tab === 'all' && loadingMore && (
+                  <p className={styles.loadingMore} role="status">
+                    <LoaderCircle className={styles.spinner} size={16} aria-hidden="true" />
+                    Loading more images...
+                  </p>
+                )}
+              </>
+            )}
+          </div>
         </div>
+
+        {selectionMode && tab !== 'recipes' && (
+          <div className={styles.bulkBar}>
+            <strong>{selectedEntries.length} selected</strong>
+            <button type="button" onClick={selectLoadedEntries}>Select loaded</button>
+            <button type="button" onClick={() => setSelectedKeys(new Set())}>Clear</button>
+            <button
+              className={styles.bulkPrimary}
+              type="button"
+              disabled={selectedEntries.length === 0}
+              onClick={() => setOrganizationOpen(true)}
+            >
+              <Tags size={15} aria-hidden="true" />Organize
+            </button>
+          </div>
+        )}
 
         {pendingLoad && (
           <LibraryConfirm
@@ -524,6 +757,14 @@ export function LibraryPopup({
             onConfirm={() => { void confirmDeleteRecipe() }}
           />
         )}
+        {organizationOpen && (
+          <OrganizationDialog
+            title={`Organize ${selectedEntries.length} image${selectedEntries.length === 1 ? '' : 's'}`}
+            bulk
+            onClose={() => setOrganizationOpen(false)}
+            onSave={saveBulkOrganization}
+          />
+        )}
       </div>
     </div>
   )
@@ -533,6 +774,8 @@ export function LibraryPopup({
 function GalleryItem({
   entry,
   isSelected,
+  selectedForBulk,
+  selectionMode,
   favorite,
   pending,
   onSelect,
@@ -540,6 +783,8 @@ function GalleryItem({
 }: {
   entry: LibraryListEntry
   isSelected: boolean
+  selectedForBulk: boolean
+  selectionMode: boolean
   favorite: boolean
   pending: boolean
   onSelect: () => void
@@ -550,8 +795,13 @@ function GalleryItem({
   const resolution = entry.resolution
 
   return (
-    <div className={`${styles.item} ${isSelected ? styles.itemSelected : ''}`}>
-      <button className={styles.itemSelect} type="button" onClick={onSelect} aria-label={`View ${promptText}`}>
+    <div className={`${styles.item} ${isSelected ? styles.itemSelected : ''} ${selectedForBulk ? styles.itemBulkSelected : ''}`}>
+      <button
+        className={styles.itemSelect}
+        type="button"
+        onClick={onSelect}
+        aria-label={`${selectionMode ? selectedForBulk ? 'Deselect' : 'Select' : 'View'} ${promptText}`}
+      >
         <img
           src={thumbUrl}
           alt={promptText}
@@ -560,6 +810,11 @@ function GalleryItem({
           decoding="async"
         />
         {isSelected && <span className={styles.selectedBadge}>Selected</span>}
+        {selectionMode && (
+          <span className={`${styles.selectionMark} ${selectedForBulk ? styles.selectionMarkActive : ''}`}>
+            {selectedForBulk && <Check size={13} aria-hidden="true" />}
+          </span>
+        )}
         <span className={styles.itemOverlay}>
           <span className={styles.overlayPrompt}>{promptText}</span>
           <span className={styles.overlayRes}>{resolution}</span>

@@ -1,6 +1,8 @@
 import type {
   BatchGenerateRequest,
   CapabilitiesResponse,
+  CreateLibraryCollection,
+  CreateLibraryTag,
   CreatePromptRecipe,
   DeleteStoredImageResponse,
   ErrorResponse,
@@ -9,9 +11,12 @@ import type {
   GenerationJob,
   HealthResponse,
   ImageFavorite,
+  ImageOrganizationUpdate,
   ImageFormat,
   JobsResponse,
   LibraryImagesResponse,
+  LibraryImageOrganization,
+  LibraryOrganizationCatalog,
   LibrarySort,
   PromptRecipe,
   PromptMode,
@@ -24,6 +29,8 @@ export type {
   BatchDispatchPolicy,
   BatchGenerateRequest,
   CapabilitiesResponse,
+  CreateLibraryCollection,
+  CreateLibraryTag,
   CreatePromptRecipe,
   DeleteStoredImageResponse,
   GenerateRequest,
@@ -31,9 +38,14 @@ export type {
   GenerationJob,
   HealthResponse,
   ImageFavorite,
+  ImageOrganizationUpdate,
   JobsResponse,
   LibraryImageSummary,
   LibraryImagesResponse,
+  LibraryImageOrganization,
+  LibraryOrganizationCatalog,
+  LibraryCollection,
+  LibraryTag,
   LibrarySort,
   PromptRecipe,
   RequestGroupPageResponse,
@@ -364,6 +376,49 @@ export function apiDeletePromptRecipe(id: string): Promise<{ ok: true }> {
   return requestJson(`/api/recipes/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
+export function apiLoadLibraryOrganization(): Promise<LibraryOrganizationCatalog> {
+  return requestJson('/api/library/organization')
+}
+
+export function apiLoadImageOrganization(
+  workspaceId: string | null,
+  filename: string,
+): Promise<LibraryImageOrganization> {
+  const query = new URLSearchParams({ filename })
+  if (workspaceId) query.set('workspaceId', workspaceId)
+  return requestJson(`/api/library/organization/image?${query.toString()}`)
+}
+
+export function apiCreateLibraryTag(
+  input: CreateLibraryTag,
+): Promise<{ tag: LibraryOrganizationCatalog['tags'][number] }> {
+  return requestJson('/api/library/tags', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+}
+
+export function apiCreateLibraryCollection(
+  input: CreateLibraryCollection,
+): Promise<{ collection: LibraryOrganizationCatalog['collections'][number] }> {
+  return requestJson('/api/library/collections', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+}
+
+export function apiUpdateImageOrganization(
+  update: ImageOrganizationUpdate,
+): Promise<{ ok: true }> {
+  return requestJson('/api/library/organization', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(update),
+  })
+}
+
 /** Open the generated image in the OS file manager. */
 export async function apiOpenImageFolder(
   workspaceId: string | null,
@@ -386,17 +441,25 @@ export async function apiLoadHistory(workspaceId: string | null): Promise<Histor
 /** Load a compact, cursor-based Library page without reading every sidecar. */
 export function apiLoadLibraryImages(options: {
   workspaceId: string | null
+  allWorkspaces?: boolean
   cursor?: string | null
   limit?: number
   sort?: LibrarySort
   query?: string
+  tagIds?: string[]
+  collectionIds?: string[]
+  untagged?: boolean
 }): Promise<LibraryImagesResponse> {
   const query = new URLSearchParams()
   if (options.workspaceId) query.set('workspaceId', options.workspaceId)
+  if (options.allWorkspaces) query.set('scope', 'all')
   if (options.cursor) query.set('cursor', options.cursor)
   if (options.limit) query.set('limit', String(options.limit))
   if (options.sort) query.set('sort', options.sort)
   if (options.query) query.set('query', options.query)
+  for (const tagId of options.tagIds ?? []) query.append('tagId', tagId)
+  for (const collectionId of options.collectionIds ?? []) query.append('collectionId', collectionId)
+  if (options.untagged) query.set('untagged', 'true')
   return requestJson(`/api/library/images?${query.toString()}`)
 }
 

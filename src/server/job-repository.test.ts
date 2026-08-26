@@ -62,6 +62,9 @@ function libraryImage(
     referenceCount: 0,
     useWebSearch: false,
     additionalOrchestratorInstructions: null,
+    tagIds: [],
+    collectionIds: [],
+    note: null,
     ...overrides,
   }
 }
@@ -506,6 +509,78 @@ describe('JobRepository', () => {
         additionalOrchestratorInstructions: 'Keep the original composition.',
       })],
     })
+    repository.close()
+  })
+
+  it('inherits generation organization and queries tags, collections, notes, and scope', () => {
+    const repository = new JobRepository(':memory:')
+    const portrait = repository.createLibraryTag('Portrait')
+    expect(repository.createLibraryTag('  portrait  ').id).toBe(portrait.id)
+    const campaign = repository.createLibraryCollection('Spring campaign')
+    const job = repository.createJob(request({
+      workspaceId: 'ws_library',
+      n: 1,
+      tagIds: [portrait.id],
+      collectionIds: [campaign.id],
+    }), { id: 'job_organized_completion' })
+    const claim = repository.claimNextItem(null)
+    repository.completeItem(claim!.itemId, image('1787000000002_organized.png'))
+    repository.upsertLibraryImages([
+      libraryImage('other-workspace.png', 100, { workspaceId: 'ws_other' }),
+      libraryImage('unorganized.png', 90),
+    ])
+
+    expect(repository.getImageOrganization('ws_library', '1787000000002_organized.png')).toEqual({
+      tagIds: [portrait.id],
+      collectionIds: [campaign.id],
+      note: null,
+    })
+    expect(repository.listLibraryImages({
+      workspaceId: 'ws_library',
+      tagIds: [portrait.id],
+    }).entries).toEqual([
+      expect.objectContaining({ filename: '1787000000002_organized.png' }),
+    ])
+    expect(repository.listLibraryImages({
+      workspaceId: 'ws_library',
+      untagged: true,
+    }).entries.map((entry) => entry.filename)).toEqual(['unorganized.png'])
+    expect(repository.listLibraryImages({
+      workspaceId: 'ws_library',
+      allWorkspaces: true,
+    }).total).toBe(3)
+
+    repository.updateImageOrganization({
+      images: [{ workspaceId: 'ws_library', filename: '1787000000002_organized.png' }],
+      addTagIds: [],
+      removeTagIds: [],
+      addCollectionIds: [],
+      removeCollectionIds: [],
+      note: 'Hero option for the launch page',
+    })
+    expect(repository.listLibraryImages({
+      workspaceId: 'ws_library',
+      query: 'LAUNCH PAGE',
+    }).entries).toEqual([
+      expect.objectContaining({
+        filename: '1787000000002_organized.png',
+        note: 'Hero option for the launch page',
+      }),
+    ])
+    expect(repository.listLibraryTags()).toEqual([
+      expect.objectContaining({ id: portrait.id, imageCount: 1 }),
+    ])
+    expect(repository.listLibraryCollections()).toEqual([
+      expect.objectContaining({ id: campaign.id, imageCount: 1 }),
+    ])
+
+    repository.markImageDeleted('ws_library', '1787000000002_organized.png')
+    expect(repository.getImageOrganization('ws_library', '1787000000002_organized.png')).toEqual({
+      tagIds: [],
+      collectionIds: [],
+      note: null,
+    })
+    expect(repository.getJob(job.id)?.status).toBe('completed')
     repository.close()
   })
 

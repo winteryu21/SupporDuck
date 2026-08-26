@@ -36,6 +36,10 @@ export const PIPELINE_VERSION = 'oauth-prompt-modes-v1'
 export const MAX_AUTO_RETRIES = 4
 export const MAX_IMAGES_PER_JOB = 8
 export const MAX_ORCHESTRATOR_INSTRUCTIONS_LENGTH = 8_000
+export const MAX_LIBRARY_LABEL_LENGTH = 80
+export const MAX_IMAGE_NOTE_LENGTH = 4_000
+export const MAX_IMAGE_ORGANIZATION_ASSIGNMENTS = 50
+export const MAX_IMAGE_ORGANIZATION_BATCH = 1_000
 export const MIN_BATCH_RUNS = 2
 export const MAX_BATCH_RUNS = 50
 export const MIN_IMAGE_CONCURRENCY = 1
@@ -81,6 +85,12 @@ export function validateImageSize(size: string): SizeValidation {
 }
 
 const safeIdSchema = z.string().max(128).regex(/^[A-Za-z0-9_-]+$/)
+const libraryFilenameSchema = z.string()
+  .min(1)
+  .max(255)
+  .refine((value) => !value.includes('/') && !value.includes('\\') && value !== '.' && value !== '..', {
+    message: 'Filename must not contain a path',
+  })
 const sizeSchema = z.string().refine((value) => validateImageSize(value).error === null, {
   message: 'Invalid image size',
 })
@@ -92,6 +102,7 @@ const additionalOrchestratorInstructionsSchema = z.string()
   .refine((value) => value.trim().length > 0, {
     message: 'Additional orchestrator instructions cannot be blank',
   })
+const libraryLabelSchema = z.string().trim().min(1).max(MAX_LIBRARY_LABEL_LENGTH)
 
 export const generateRequestSchema = z.object({
   prompt: preservedPromptSchema,
@@ -113,6 +124,8 @@ export const generateRequestSchema = z.object({
   useStyleGuide: z.boolean().default(false),
   useWebSearch: z.boolean().default(false),
   additionalOrchestratorInstructions: additionalOrchestratorInstructionsSchema.nullable().optional(),
+  tagIds: z.array(safeIdSchema).max(MAX_IMAGE_ORGANIZATION_ASSIGNMENTS).default([]),
+  collectionIds: z.array(safeIdSchema).max(MAX_IMAGE_ORGANIZATION_ASSIGNMENTS).default([]),
   pipelineVersion: z.literal(PIPELINE_VERSION).default(PIPELINE_VERSION),
 }).transform((request) => ({
   ...request,
@@ -229,6 +242,9 @@ export type LibraryImageSummary = {
   referenceCount: number
   useWebSearch: boolean
   additionalOrchestratorInstructions: string | null
+  tagIds: string[]
+  collectionIds: string[]
+  note: string | null
 }
 
 export type LibraryIndexState = {
@@ -252,6 +268,65 @@ export type DeleteStoredImageResponse = {
   affectedJobIds: string[]
   cleanupPending: boolean
 }
+
+export type LibraryTag = {
+  id: string
+  name: string
+  imageCount: number
+  createdAt: number
+  updatedAt: number
+}
+
+export type LibraryCollection = {
+  id: string
+  name: string
+  imageCount: number
+  createdAt: number
+  updatedAt: number
+}
+
+export type LibraryOrganizationCatalog = {
+  tags: LibraryTag[]
+  collections: LibraryCollection[]
+}
+
+export type LibraryImageOrganization = {
+  tagIds: string[]
+  collectionIds: string[]
+  note: string | null
+}
+
+export const createLibraryTagSchema = z.object({ name: libraryLabelSchema })
+export const createLibraryCollectionSchema = z.object({ name: libraryLabelSchema })
+
+export type CreateLibraryTag = z.infer<typeof createLibraryTagSchema>
+export type CreateLibraryCollection = z.infer<typeof createLibraryCollectionSchema>
+
+export const libraryImageRefSchema = z.object({
+  workspaceId: safeIdSchema.nullable().default(null),
+  filename: libraryFilenameSchema,
+})
+
+export type LibraryImageRef = z.infer<typeof libraryImageRefSchema>
+
+export const imageOrganizationUpdateSchema = z.object({
+  images: z.array(libraryImageRefSchema).min(1).max(MAX_IMAGE_ORGANIZATION_BATCH),
+  addTagIds: z.array(safeIdSchema).max(MAX_IMAGE_ORGANIZATION_ASSIGNMENTS).default([]),
+  removeTagIds: z.array(safeIdSchema).max(MAX_IMAGE_ORGANIZATION_ASSIGNMENTS).default([]),
+  addCollectionIds: z.array(safeIdSchema).max(MAX_IMAGE_ORGANIZATION_ASSIGNMENTS).default([]),
+  removeCollectionIds: z.array(safeIdSchema).max(MAX_IMAGE_ORGANIZATION_ASSIGNMENTS).default([]),
+  note: z.string().max(MAX_IMAGE_NOTE_LENGTH).nullable().optional(),
+}).superRefine((value, ctx) => {
+  if (value.note !== undefined && value.images.length !== 1) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['note'],
+      message: 'Notes can only be updated for one image at a time',
+    })
+  }
+})
+
+export type ImageOrganizationUpdate = z.infer<typeof imageOrganizationUpdateSchema>
 
 export type GenerationJobItem = {
   id: string
@@ -413,13 +488,6 @@ export const serverSettingsSchema = z.object({
 })
 
 export type ServerSettings = z.infer<typeof serverSettingsSchema>
-
-const libraryFilenameSchema = z.string()
-  .min(1)
-  .max(255)
-  .refine((value) => !value.includes('/') && !value.includes('\\') && value !== '.' && value !== '..', {
-    message: 'Filename must not contain a path',
-  })
 
 export const imageFavoriteInputSchema = z.object({
   workspaceId: safeIdSchema.nullable().default(null),

@@ -9,9 +9,13 @@ import {
   IMAGE_FORMATS,
   MAX_IMAGES_PER_JOB,
   batchGenerateRequestSchema,
+  createLibraryCollectionSchema,
+  createLibraryTagSchema,
   createPromptRecipeSchema,
   generateRequestSchema,
   imageFavoriteInputSchema,
+  libraryImageRefSchema,
+  imageOrganizationUpdateSchema,
   serverSettingsSchema,
   type CapabilitiesResponse,
   type DeleteStoredImageResponse,
@@ -423,6 +427,12 @@ export async function handleApiRoute(
 
     const capabilities = await (options.capabilities ?? readCapabilities)()
     assertGenerationCapabilities(parsed.data.request, capabilities)
+    if (!repository.organizationIdsExist(
+      parsed.data.request.tagIds,
+      parsed.data.request.collectionIds,
+    )) {
+      throw new HttpError(400, 'INVALID_ORGANIZATION', 'A selected tag or collection no longer exists')
+    }
     const batch = repository.createBatch(
       parsed.data.request,
       parsed.data.runs,
@@ -452,6 +462,9 @@ export async function handleApiRoute(
 
     const capabilities = await (options.capabilities ?? readCapabilities)()
     assertGenerationCapabilities(parsed.data, capabilities)
+    if (!repository.organizationIdsExist(parsed.data.tagIds, parsed.data.collectionIds)) {
+      throw new HttpError(400, 'INVALID_ORGANIZATION', 'A selected tag or collection no longer exists')
+    }
     const job = repository.createJob(parsed.data)
     runner.wake()
     json(res, 202, { jobId: job.id })
@@ -671,6 +684,97 @@ export async function handleApiRoute(
     return true
   }
 
+  if (method === 'GET' && url.pathname === '/api/library/organization') {
+    json(res, 200, {
+      tags: repository.listLibraryTags(),
+      collections: repository.listLibraryCollections(),
+    })
+    return true
+  }
+
+  if (method === 'GET' && url.pathname === '/api/library/organization/image') {
+    const parsed = libraryImageRefSchema.safeParse({
+      workspaceId: url.searchParams.get('workspaceId') || null,
+      filename: url.searchParams.get('filename') ?? '',
+    })
+    if (!parsed.success) {
+      throw new HttpError(400, 'INVALID_IMAGE', 'Image parameters are invalid')
+    }
+    json(res, 200, repository.getImageOrganization(
+      parsed.data.workspaceId,
+      parsed.data.filename,
+    ))
+    return true
+  }
+
+  if (method === 'POST' && url.pathname === '/api/library/tags') {
+    const parsed = createLibraryTagSchema.safeParse(await readBody(req))
+    if (!parsed.success) {
+      json(res, 400, {
+        error: 'Tag parameters are invalid',
+        code: 'VALIDATION_ERROR',
+        details: parsed.error.issues.map((issue) => ({
+          path: issue.path.join('.'),
+          message: issue.message,
+        })),
+      } satisfies ErrorResponse)
+      return true
+    }
+    json(res, 201, { tag: repository.createLibraryTag(parsed.data.name) })
+    return true
+  }
+
+  if (method === 'POST' && url.pathname === '/api/library/collections') {
+    const parsed = createLibraryCollectionSchema.safeParse(await readBody(req))
+    if (!parsed.success) {
+      json(res, 400, {
+        error: 'Collection parameters are invalid',
+        code: 'VALIDATION_ERROR',
+        details: parsed.error.issues.map((issue) => ({
+          path: issue.path.join('.'),
+          message: issue.message,
+        })),
+      } satisfies ErrorResponse)
+      return true
+    }
+    json(res, 201, { collection: repository.createLibraryCollection(parsed.data.name) })
+    return true
+  }
+
+  if (method === 'PATCH' && url.pathname === '/api/library/organization') {
+    const parsed = imageOrganizationUpdateSchema.safeParse(await readBody(req))
+    if (!parsed.success) {
+      json(res, 400, {
+        error: 'Image organization parameters are invalid',
+        code: 'VALIDATION_ERROR',
+        details: parsed.error.issues.map((issue) => ({
+          path: issue.path.join('.'),
+          message: issue.message,
+        })),
+      } satisfies ErrorResponse)
+      return true
+    }
+    if (!repository.organizationIdsExist(
+      [...parsed.data.addTagIds, ...parsed.data.removeTagIds],
+      [...parsed.data.addCollectionIds, ...parsed.data.removeCollectionIds],
+    )) {
+      throw new HttpError(400, 'INVALID_ORGANIZATION', 'A selected tag or collection no longer exists')
+    }
+    const pathExists = options.imageExists ?? existsSync
+    for (const image of parsed.data.images) {
+      const filepath = resolveGeneratedImagePath(image.workspaceId, image.filename)
+      if (
+        !filepath || repository.isImageDeleted(image.workspaceId, image.filename) ||
+        !pathExists(filepath)
+      ) {
+        throw new HttpError(404, 'IMAGE_NOT_FOUND', `Image not found: ${image.filename}`)
+      }
+    }
+    repository.updateImageOrganization(parsed.data)
+    json(res, 200, { ok: true })
+    return true
+  }
+
   if (method === 'POST' && url.pathname === '/api/favorites') {
     const parsed = imageFavoriteInputSchema.safeParse(await readBody(req))
     if (!parsed.success) {
@@ -861,16 +965,29 @@ export async function handleApiRoute(
       cursor: z.string().regex(/^\d+:\d+$/).optional(),
       sort: z.enum(['newest', 'oldest']).default('newest'),
       query: z.string().max(1_000).default(''),
+      scope: z.enum(['current', 'all']).default('current'),
+      tagIds: z.array(z.string().max(128).regex(/^[A-Za-z0-9_-]+$/)).max(50).default([]),
+      collectionIds: z.array(z.string().max(128).regex(/^[A-Za-z0-9_-]+$/)).max(50).default([]),
+      untagged: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
     }).safeParse({
       limit: url.searchParams.get('limit') ?? undefined,
       cursor: url.searchParams.get('cursor') ?? undefined,
       sort: url.searchParams.get('sort') ?? undefined,
       query: url.searchParams.get('query') ?? undefined,
+      scope: url.searchParams.get('scope') ?? undefined,
+      tagIds: url.searchParams.getAll('tagId'),
+      collectionIds: url.searchParams.getAll('collectionId'),
+      untagged: url.searchParams.get('untagged') ?? undefined,
     })
     if (!parsed.success) {
       throw new HttpError(400, 'INVALID_LIBRARY_QUERY', 'Library query is invalid')
     }
-    const page = repository.listLibraryImages({ workspaceId, ...parsed.data })
+    const { scope, ...query } = parsed.data
+    const page = repository.listLibraryImages({
+      workspaceId,
+      allWorkspaces: scope === 'all',
+      ...query,
+    })
     const reportedIndex = options.libraryIndexState?.()
     const index = reportedIndex?.status === 'indexing'
       ? {

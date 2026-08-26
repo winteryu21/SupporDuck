@@ -1,6 +1,9 @@
 import { useState, useEffect, useCallback } from 'react'
-import { Check, Copy, X } from 'lucide-react'
-import { apiLoadImageMeta } from '../../api/client.ts'
+import { Check, Copy, Pencil, X } from 'lucide-react'
+import { apiLoadImageMeta, apiLoadImageOrganization } from '../../api/client.ts'
+import type { LibraryImageOrganization } from '../../shared/contracts.ts'
+import { useLibraryStore } from '../../stores/useLibraryStore.ts'
+import { OrganizationDialog } from '../common/OrganizationDialog.tsx'
 import styles from './ImageInfoPanel.module.css'
 
 type Props = {
@@ -82,6 +85,17 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
     meta: Record<string, unknown> | null
     error: string | null
   }>({ key: requestKey, meta: null, error: null })
+  const tags = useLibraryStore((state) => state.tags)
+  const collections = useLibraryStore((state) => state.collections)
+  const initializeLibrary = useLibraryStore((state) => state.initialize)
+  const updateImageOrganization = useLibraryStore((state) => state.updateImageOrganization)
+  const [organization, setOrganization] = useState<LibraryImageOrganization>({
+    tagIds: [],
+    collectionIds: [],
+    note: null,
+  })
+  const [organizationError, setOrganizationError] = useState<string | null>(null)
+  const [organizationOpen, setOrganizationOpen] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -96,6 +110,26 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
       })
     return () => { cancelled = true }
   }, [workspaceId, filename, requestKey])
+
+  useEffect(() => {
+    let cancelled = false
+    void initializeLibrary()
+    apiLoadImageOrganization(workspaceId, filename)
+      .then((value) => {
+        if (!cancelled) {
+          setOrganization(value)
+          setOrganizationError(null)
+        }
+      })
+      .catch((loadError: unknown) => {
+        if (!cancelled) {
+          setOrganizationError(
+            loadError instanceof Error ? loadError.message : 'Failed to load organization',
+          )
+        }
+      })
+    return () => { cancelled = true }
+  }, [filename, initializeLibrary, workspaceId])
 
   const isCurrent = loadState.key === requestKey
   const meta = isCurrent ? loadState.meta : null
@@ -157,6 +191,41 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
         {!meta && !error && <div className={styles.loading}>Loading...</div>}
         {meta && (
           <div className={styles.content}>
+            <div className={styles.section}>
+              <div className={styles.sectionHeader}>
+                <span className={styles.sectionLabel}>Organization</span>
+                <button
+                  className={styles.editButton}
+                  type="button"
+                  onClick={() => setOrganizationOpen(true)}
+                >
+                  <Pencil size={13} aria-hidden="true" />
+                  Edit
+                </button>
+              </div>
+              <div className={styles.organizationRows}>
+                <OrganizationRow
+                  label="Collections"
+                  values={collections
+                    .filter((collection) => organization.collectionIds.includes(collection.id))
+                    .map((collection) => collection.name)}
+                />
+                <OrganizationRow
+                  label="Tags"
+                  values={tags
+                    .filter((tag) => organization.tagIds.includes(tag.id))
+                    .map((tag) => tag.name)}
+                />
+                {organization.note && (
+                  <div className={styles.noteBlock}>
+                    <span>Note</span>
+                    <p>{organization.note}</p>
+                  </div>
+                )}
+              </div>
+              {organizationError && <p className={styles.organizationError} role="alert">{organizationError}</p>}
+            </div>
+
             {/* Prompt provenance */}
             {isV3 ? (
               <>
@@ -331,6 +400,46 @@ export function ImageInfoPanel({ workspaceId, filename, onClose }: Props) {
             </div>
           </div>
         )}
+      </div>
+      {organizationOpen && (
+        <OrganizationDialog
+          title="Organize image"
+          selectedTagIds={organization.tagIds}
+          selectedCollectionIds={organization.collectionIds}
+          note={organization.note}
+          onClose={() => setOrganizationOpen(false)}
+          onSave={async (selection) => {
+            const next = {
+              tagIds: selection.tagIds,
+              collectionIds: selection.collectionIds,
+              note: selection.note ?? null,
+            }
+            await updateImageOrganization({
+              images: [{ workspaceId, filename }],
+              addTagIds: next.tagIds.filter((id) => !organization.tagIds.includes(id)),
+              removeTagIds: organization.tagIds.filter((id) => !next.tagIds.includes(id)),
+              addCollectionIds: next.collectionIds.filter((id) => !organization.collectionIds.includes(id)),
+              removeCollectionIds: organization.collectionIds.filter((id) => !next.collectionIds.includes(id)),
+              note: next.note,
+            })
+            setOrganization(next)
+            setOrganizationError(null)
+            setOrganizationOpen(false)
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+function OrganizationRow({ label, values }: { label: string; values: string[] }) {
+  return (
+    <div className={styles.organizationRow}>
+      <span>{label}</span>
+      <div>
+        {values.length > 0
+          ? values.map((value) => <span className={styles.organizationChip} key={value}>{value}</span>)
+          : <span className={styles.organizationEmpty}>None</span>}
       </div>
     </div>
   )

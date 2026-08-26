@@ -83,6 +83,9 @@ describe('imageMetaToLibrarySummary', () => {
       referenceCount: 2,
       useWebSearch: true,
       additionalOrchestratorInstructions: 'Keep the framing.',
+      tagIds: [],
+      collectionIds: [],
+      note: null,
     })
   })
 })

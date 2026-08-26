@@ -123,6 +123,9 @@ function toLibrarySummary(entry: Record<string, unknown>): LibraryImageSummary {
     additionalOrchestratorInstructions: typeof request?.additionalOrchestratorInstructions === 'string'
       ? request.additionalOrchestratorInstructions
       : null,
+    tagIds: [],
+    collectionIds: [],
+    note: null,
   }
 }
 
@@ -290,6 +293,9 @@ async function mockRuntime(page: Page, options: MockRuntimeOptions = {}): Promis
   let history = [...(options.history ?? [])]
   let favorites: Array<Record<string, unknown>> = []
   let recipes: Array<Record<string, unknown>> = []
+  let tags: Array<{ id: string; name: string; imageCount: number; createdAt: number; updatedAt: number }> = []
+  let collections: Array<{ id: string; name: string; imageCount: number; createdAt: number; updatedAt: number }> = []
+  const imageOrganization = new Map<string, { tagIds: string[]; collectionIds: string[]; note: string | null }>()
   await page.route('**/api/health', (route) => route.fulfill({
     contentType: 'application/json',
     body: JSON.stringify({
@@ -463,6 +469,83 @@ async function mockRuntime(page: Page, options: MockRuntimeOptions = {}): Promis
       body: JSON.stringify({ recipes }),
     })
   })
+  await page.route('**/api/library/tags', async (route) => {
+    const body = route.request().postDataJSON() as { name: string }
+    const existing = tags.find((tag) => tag.name.toLowerCase() === body.name.trim().toLowerCase())
+    const tag = existing ?? {
+      id: `tag_e2e_${tags.length + 1}`,
+      name: body.name.trim(),
+      imageCount: 0,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    }
+    if (!existing) tags = [...tags, tag]
+    await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ tag }) })
+  })
+  await page.route('**/api/library/collections', async (route) => {
+    const body = route.request().postDataJSON() as { name: string }
+    const existing = collections.find((collection) => (
+      collection.name.toLowerCase() === body.name.trim().toLowerCase()
+    ))
+    const collection = existing ?? {
+      id: `collection_e2e_${collections.length + 1}`,
+      name: body.name.trim(),
+      imageCount: 0,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    }
+    if (!existing) collections = [...collections, collection]
+    await route.fulfill({
+      status: 201,
+      contentType: 'application/json',
+      body: JSON.stringify({ collection }),
+    })
+  })
+  await page.route('**/api/library/organization**', async (route) => {
+    const url = new URL(route.request().url())
+    const method = route.request().method()
+    if (url.pathname.endsWith('/image')) {
+      const key = `${url.searchParams.get('workspaceId') ?? ''}:${url.searchParams.get('filename') ?? ''}`
+      return route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify(imageOrganization.get(key) ?? {
+          tagIds: [],
+          collectionIds: [],
+          note: null,
+        }),
+      })
+    }
+    if (method === 'PATCH') {
+      const body = route.request().postDataJSON() as {
+        images: Array<{ workspaceId: string | null; filename: string }>
+        addTagIds?: string[]
+        removeTagIds?: string[]
+        addCollectionIds?: string[]
+        removeCollectionIds?: string[]
+        note?: string | null
+      }
+      for (const image of body.images) {
+        const key = `${image.workspaceId ?? ''}:${image.filename}`
+        const current = imageOrganization.get(key) ?? { tagIds: [], collectionIds: [], note: null }
+        imageOrganization.set(key, {
+          tagIds: [...new Set([
+            ...current.tagIds.filter((id) => !(body.removeTagIds ?? []).includes(id)),
+            ...(body.addTagIds ?? []),
+          ])],
+          collectionIds: [...new Set([
+            ...current.collectionIds.filter((id) => !(body.removeCollectionIds ?? []).includes(id)),
+            ...(body.addCollectionIds ?? []),
+          ])],
+          note: body.note === undefined ? current.note : body.note,
+        })
+      }
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true }) })
+    }
+    return route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({ tags, collections }),
+    })
+  })
   await page.route('**/api/library/images*', async (route) => {
     if (route.request().method() === 'DELETE') {
       const body = route.request().postDataJSON() as {
@@ -501,14 +584,25 @@ async function mockRuntime(page: Page, options: MockRuntimeOptions = {}): Promis
     }
     const url = new URL(route.request().url())
     const workspaceId = url.searchParams.get('workspaceId')
+    const allWorkspaces = url.searchParams.get('scope') === 'all'
+    const tagIds = url.searchParams.getAll('tagId')
+    const collectionIds = url.searchParams.getAll('collectionId')
+    const untagged = url.searchParams.get('untagged') === 'true'
     const query = (url.searchParams.get('query') ?? '').trim().toLowerCase()
     const sort = url.searchParams.get('sort') === 'oldest' ? 'oldest' : 'newest'
     const limit = Number(url.searchParams.get('limit') ?? 100)
     const offset = Number(url.searchParams.get('cursor')?.split(':', 1)[0] ?? 0)
-    const matching = history.map(toLibrarySummary).filter((entry) => (
-      entry.workspaceId === workspaceId && (
+    const matching = history.map(toLibrarySummary).map((entry) => {
+      const organization = imageOrganization.get(`${entry.workspaceId ?? ''}:${entry.filename}`)
+      return organization ? { ...entry, ...organization } : entry
+    }).filter((entry) => (
+      (allWorkspaces || entry.workspaceId === workspaceId) &&
+      (tagIds.length === 0 || tagIds.some((id) => entry.tagIds.includes(id))) &&
+      (collectionIds.length === 0 || collectionIds.some((id) => entry.collectionIds.includes(id))) &&
+      (!untagged || (entry.tagIds.length === 0 && entry.collectionIds.length === 0)) && (
         !query || entry.prompt.toLowerCase().includes(query) ||
-        (entry.revisedPrompt?.toLowerCase().includes(query) ?? false)
+        (entry.revisedPrompt?.toLowerCase().includes(query) ?? false) ||
+        (entry.note?.toLowerCase().includes(query) ?? false)
       )
     )).sort((left, right) => {
       const difference = left.createdAt - right.createdAt || left.filename.localeCompare(right.filename)
@@ -1254,6 +1348,56 @@ test('favorites images and restores saved prompt recipes', async ({ page }, test
   await expect(page.getByText('Reusable studio setup', { exact: true })).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   await page.screenshot({ path: testInfo.outputPath('library-recipes.png'), fullPage: true })
+})
+
+test('organizes generated output and bulk assigns Library images', async ({ page }, testInfo) => {
+  let submitted: Record<string, unknown> | null = null
+  let generatedQueued = false
+  await mockRuntime(page, {
+    jobs: () => generatedQueued ? [{ ...runningJob, id: 'job_e2e_new' }] : [],
+    history: [
+      { ...imageMetadata, filename: 'organized-one.png', workspaceId: null, createdAt: 2 },
+      { ...imageMetadata, filename: 'organized-two.png', workspaceId: null, createdAt: 1 },
+    ],
+    onGenerate: (body) => {
+      submitted = body
+      generatedQueued = true
+    },
+  })
+  await page.goto('/')
+
+  await page.getByRole('button', { name: 'Organize output' }).click()
+  const generationDialog = page.getByRole('dialog', { name: 'Organize generated images' })
+  const organizationSearch = generationDialog.getByRole('searchbox', {
+    name: 'Find tags and collections',
+  })
+  await organizationSearch.fill('Campaign')
+  await generationDialog.getByRole('button', { name: 'Create collection "Campaign"' }).click()
+  await expect(generationDialog.getByRole('button', { name: 'Save', exact: true })).toBeEnabled()
+  await organizationSearch.fill('Portrait')
+  await generationDialog.getByRole('button', { name: 'Create tag "Portrait"' }).click()
+  await expect(generationDialog.getByRole('button', { name: 'Save', exact: true })).toBeEnabled()
+  await generationDialog.getByRole('button', { name: 'Save', exact: true }).click()
+
+  await page.getByRole('button', { name: 'Open Library' }).click()
+  const library = page.getByRole('dialog', { name: 'Library' })
+  await library.getByRole('button', { name: 'Select', exact: true }).click()
+  await library.getByRole('button', { name: 'Select loaded' }).click()
+  await library.getByRole('button', { name: 'Organize', exact: true }).click()
+  const bulkDialog = page.getByRole('dialog', { name: 'Organize 2 images' })
+  await bulkDialog.getByRole('button', { name: /Campaign/ }).click()
+  await bulkDialog.getByRole('button', { name: 'Add selected' }).click()
+  await library.getByRole('button', { name: 'Campaign', exact: true }).click()
+  await expect(library.getByRole('img')).toHaveCount(2)
+  await page.screenshot({ path: testInfo.outputPath('library-organization.png'), fullPage: true })
+  await library.getByRole('button', { name: 'Close' }).click()
+
+  await page.getByPlaceholder('Describe the image you want to generate...').fill('A product portrait')
+  await page.getByRole('button', { name: 'Generate', exact: true }).click()
+  await expect.poll(() => submitted).toMatchObject({
+    collectionIds: ['collection_e2e_1'],
+    tagIds: ['tag_e2e_1'],
+  })
 })
 
 test('pages and searches a large Library without loading every image', async ({ page }) => {

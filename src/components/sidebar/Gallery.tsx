@@ -43,6 +43,10 @@ export function Gallery() {
   const [navigationCursor, setNavigationCursor] = useState<string | null>(null)
   const [navigationQuery, setNavigationQuery] = useState('')
   const [navigationSort, setNavigationSort] = useState<LibrarySort>('newest')
+  const [navigationAllWorkspaces, setNavigationAllWorkspaces] = useState(false)
+  const [navigationTagIds, setNavigationTagIds] = useState<string[]>([])
+  const [navigationCollectionIds, setNavigationCollectionIds] = useState<string[]>([])
+  const [navigationUntagged, setNavigationUntagged] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [popupOpen, setPopupOpen] = useState(false)
   const gridRef = useRef<HTMLDivElement>(null)
@@ -99,10 +103,14 @@ export function Gallery() {
     try {
       const page = await apiLoadLibraryImages({
         workspaceId: activeId,
+        allWorkspaces: navigationAllWorkspaces,
         cursor,
         limit: PAGE_SIZE,
         sort: navigationSort,
         query: navigationQuery,
+        tagIds: navigationTagIds,
+        collectionIds: navigationCollectionIds,
+        untagged: navigationUntagged,
       })
       if (epoch !== navigationEpochRef.current) return
       setLoadError(null)
@@ -148,8 +156,12 @@ export function Gallery() {
   }, [
     activeId,
     navigationCursor,
+    navigationAllWorkspaces,
+    navigationCollectionIds,
     navigationQuery,
     navigationSort,
+    navigationTagIds,
+    navigationUntagged,
     setGalleryEntries,
   ])
 
@@ -173,7 +185,7 @@ export function Gallery() {
       (galleryNavigationSource !== 'sidebar-library' &&
         galleryNavigationSource !== 'library-popup') ||
       !galleryView ||
-      galleryView.workspaceId !== activeId ||
+      (!navigationAllWorkspaces && galleryView.workspaceId !== activeId) ||
       !navigationCursor
     ) return
     const selectedIndex = navigationEntries.findIndex((entry) => (
@@ -187,6 +199,7 @@ export function Gallery() {
     galleryNavigationSource,
     galleryView,
     loadMoreEntries,
+    navigationAllWorkspaces,
     navigationCursor,
     navigationEntries,
   ])
@@ -209,6 +222,10 @@ export function Gallery() {
     setNavigationCursor(selection.nextCursor)
     setNavigationQuery(selection.query)
     setNavigationSort(selection.sort)
+    setNavigationAllWorkspaces(selection.allWorkspaces)
+    setNavigationTagIds(selection.tagIds)
+    setNavigationCollectionIds(selection.collectionIds)
+    setNavigationUntagged(selection.untagged)
     setGalleryEntries(selection.entries, 'library-popup')
     setGalleryView(selection.view)
   }, [setGalleryEntries, setGalleryView])
@@ -259,6 +276,10 @@ export function Gallery() {
                     setNavigationCursor(nextCursor)
                     setNavigationQuery('')
                     setNavigationSort('newest')
+                    setNavigationAllWorkspaces(false)
+                    setNavigationTagIds([])
+                    setNavigationCollectionIds([])
+                    setNavigationUntagged(false)
                     setGalleryView(librarySummaryToGalleryView(entry))
                   }}
                   title={entry.prompt}

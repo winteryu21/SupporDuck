@@ -53,6 +53,8 @@ export function entryToGalleryView(entry: HistoryEntry): GalleryView {
         ? request?.additionalOrchestratorInstructions ?? null
         : null,
       encodingQuality: request?.encodingQuality ?? entry.outputCompression ?? undefined,
+      tagIds: [],
+      collectionIds: [],
     },
     requestedSize: request?.size ?? entry.requested?.size ?? entry.size,
     actualWidth: entry.providerOutput?.width ?? entry.actual?.width ?? null,
@@ -83,6 +85,8 @@ export function librarySummaryToGalleryView(entry: LibraryImageSummary): Gallery
       useWebSearch: entry.useWebSearch,
       additionalOrchestratorInstructions: entry.additionalOrchestratorInstructions,
       encodingQuality: entry.encodingQuality ?? undefined,
+      tagIds: entry.tagIds,
+      collectionIds: entry.collectionIds,
     },
     requestedSize: entry.requestedSize,
     actualWidth: entry.actualWidth,

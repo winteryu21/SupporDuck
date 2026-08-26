@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { BookmarkPlus, ListPlus, LoaderCircle, Moon, Sun } from 'lucide-react'
+import { BookmarkPlus, FolderOpen, ListPlus, LoaderCircle, Moon, Sun } from 'lucide-react'
 import type { BatchDispatchPolicy, RequestGroupSummary } from '../../shared/contracts.ts'
 import { toRecipeSettings } from '../../shared/recipes.ts'
 import { SaveRecipeDialog } from '../common/SaveRecipeDialog.tsx'
+import { OrganizationDialog } from '../common/OrganizationDialog.tsx'
 import { CollapsibleSection } from './CollapsibleSection.tsx'
 import { WorkspaceSelector } from './WorkspaceSelector.tsx'
 import { RequestList } from './RequestList.tsx'
@@ -20,6 +21,7 @@ import {
 import { useParamStore, PARAM_OPTIONS, validateCustomSize } from '../../stores/useParamStore.ts'
 import { useRuntimeStore } from '../../stores/useRuntimeStore.ts'
 import { useThemeStore } from '../../stores/useThemeStore.ts'
+import { useLibraryStore } from '../../stores/useLibraryStore.ts'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore.ts'
 import styles from './Sidebar.module.css'
 
@@ -306,6 +308,11 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
   const additionalOrchestratorInstructions = useParamStore(
     (state) => state.additionalOrchestratorInstructions,
   )
+  const tagIds = useParamStore((state) => state.tagIds)
+  const collectionIds = useParamStore((state) => state.collectionIds)
+  const tags = useLibraryStore((state) => state.tags)
+  const collections = useLibraryStore((state) => state.collections)
+  const initializeLibrary = useLibraryStore((state) => state.initialize)
   const [prompt, setPrompt] = useState(() => (
     window.localStorage.getItem(`supporduck-draft:${workspaceId ?? '_scratchpad'}`) ?? ''
   ))
@@ -313,6 +320,7 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
   const [batchOpen, setBatchOpen] = useState(false)
   const [batchSubmitting, setBatchSubmitting] = useState(false)
   const [saveRecipeOpen, setSaveRecipeOpen] = useState(false)
+  const [organizationOpen, setOrganizationOpen] = useState(false)
   const batchTriggerRef = useRef<HTMLButtonElement>(null)
 
   const resolvedSize = size === 'custom' ? `${customWidth}x${customHeight}` : size
@@ -345,6 +353,20 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
   const imageBackendLabel = promptMode === 'direct'
     ? capabilities?.imageBackend.directModel ?? 'gpt-image-2'
     : capabilities?.imageBackend.label ?? 'Managed by OpenAI'
+  const organizationLabel = useMemo(() => {
+    const selectedCollections = collections.filter((collection) => collectionIds.includes(collection.id))
+    const selectedTags = tags.filter((tag) => tagIds.includes(tag.id))
+    const parts = [
+      ...selectedCollections.slice(0, 1).map((collection) => collection.name),
+      selectedTags.length > 0 ? `${selectedTags.length} tag${selectedTags.length === 1 ? '' : 's'}` : null,
+    ].filter((part): part is string => part !== null)
+    if (selectedCollections.length > 1) parts[0] = `${selectedCollections.length} collections`
+    return parts.length > 0 ? parts.join(' · ') : 'Organize output'
+  }, [collectionIds, collections, tagIds, tags])
+
+  useEffect(() => {
+    void initializeLibrary()
+  }, [initializeLibrary])
 
   const handlePromptChange = (value: string) => {
     setPrompt(value)
@@ -419,6 +441,8 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
       ...(params.promptMode === 'preserve' && params.useAdditionalOrchestratorInstructions
         ? { additionalOrchestratorInstructions: params.additionalOrchestratorInstructions }
         : {}),
+      tagIds: params.tagIds,
+      collectionIds: params.collectionIds,
       promptMode: params.promptMode,
       approvedPrompt,
       enhancedPrompt: null,
@@ -494,6 +518,15 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
             }
           }}
         />
+        <button
+          className={styles.organizationButton}
+          type="button"
+          title="Choose collections and tags for generated images"
+          onClick={() => setOrganizationOpen(true)}
+        >
+          <FolderOpen size={14} aria-hidden="true" />
+          <span>{organizationLabel}</span>
+        </button>
         <p className={styles.paramSummary}>
           {imageBackendLabel} · {resolvedSize.replace('x', '×')} · {quality} · {n} image{n === 1 ? '' : 's'}
         </p>
@@ -556,6 +589,20 @@ function PromptComposer({ workspaceId }: { workspaceId: string | null }) {
             onSaved={(recipe) => {
               setSaveRecipeOpen(false)
               showNotice(`Saved “${recipe.name}” to Recipes`, 'success')
+            }}
+          />
+        )}
+        {organizationOpen && (
+          <OrganizationDialog
+            title="Organize generated images"
+            selectedTagIds={tagIds}
+            selectedCollectionIds={collectionIds}
+            onClose={() => setOrganizationOpen(false)}
+            onSave={(selection) => {
+              const params = useParamStore.getState()
+              params.setParam('tagIds', selection.tagIds)
+              params.setParam('collectionIds', selection.collectionIds)
+              setOrganizationOpen(false)
             }}
           />
         )}

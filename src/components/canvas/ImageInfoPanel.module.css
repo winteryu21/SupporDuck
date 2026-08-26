@@ -122,6 +122,87 @@
   color: var(--text-primary);
 }
 
+.editButton {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 4px 6px;
+  color: var(--text-secondary);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+}
+
+.editButton:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.organizationRows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.organizationRow {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: var(--space-2);
+  align-items: start;
+}
+
+.organizationRow > span,
+.noteBlock > span {
+  padding-top: 3px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.organizationRow > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.organizationChip {
+  max-width: 100%;
+  padding: 3px 6px;
+  overflow: hidden;
+  color: var(--text-secondary);
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.organizationEmpty {
+  padding: 3px 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.noteBlock {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: var(--space-2);
+}
+
+.noteBlock p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.organizationError {
+  margin: 0;
+  color: var(--error);
+  font-size: var(--text-xs);
+}
+
 .copyError,
 .warning,
 .paramWarning {

@@ -411,6 +411,9 @@ describe('durable job API', () => {
       referenceCount: 0,
       useWebSearch: false,
       additionalOrchestratorInstructions: null,
+      tagIds: [],
+      collectionIds: [],
+      note: null,
     })
     repository!.upsertLibraryImages([
       image('newest.png', 300, 'Distinctive copper sculpture'),
@@ -433,6 +436,96 @@ describe('durable job API', () => {
     )
     expect(invalid.status).toBe(400)
     await expect(invalid.json()).resolves.toMatchObject({ code: 'INVALID_LIBRARY_QUERY' })
+  })
+
+  it('creates and assigns Library collections and tags through the API', async () => {
+    const baseUrl = await startApi({ imageExists: () => true })
+    repository!.upsertLibraryImages([
+      {
+        filename: 'organized.png',
+        workspaceId: 'ws_library',
+        createdAt: 300,
+        prompt: 'A clean product portrait',
+        revisedPrompt: null,
+        promptMode: 'preserve',
+        orchestratorModel: 'gpt-5.6-terra',
+        quality: 'high',
+        requestedSize: '1024x1232',
+        format: 'png',
+        moderation: 'low',
+        background: 'auto',
+        encodingQuality: null,
+        actualWidth: 1024,
+        actualHeight: 1536,
+        warningCodes: [],
+        referenceCount: 0,
+        useWebSearch: false,
+        additionalOrchestratorInstructions: null,
+        tagIds: [],
+        collectionIds: [],
+        note: null,
+      },
+    ])
+
+    const tagResponse = await fetch(`${baseUrl}/api/library/tags`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Product' }),
+    })
+    const tag = (await tagResponse.json()).tag as { id: string }
+    const collectionResponse = await fetch(`${baseUrl}/api/library/collections`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Launch' }),
+    })
+    const collection = (await collectionResponse.json()).collection as { id: string }
+
+    const update = await fetch(`${baseUrl}/api/library/organization`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        images: [{ workspaceId: 'ws_library', filename: 'organized.png' }],
+        addTagIds: [tag.id],
+        addCollectionIds: [collection.id],
+        note: 'Use on the launch page',
+      }),
+    })
+    expect(update.status).toBe(200)
+
+    const catalog = await fetch(`${baseUrl}/api/library/organization`)
+    await expect(catalog.json()).resolves.toMatchObject({
+      tags: [expect.objectContaining({ id: tag.id, imageCount: 1 })],
+      collections: [expect.objectContaining({ id: collection.id, imageCount: 1 })],
+    })
+    const imageOrganization = await fetch(
+      `${baseUrl}/api/library/organization/image?workspaceId=ws_library&filename=organized.png`,
+    )
+    await expect(imageOrganization.json()).resolves.toEqual({
+      tagIds: [tag.id],
+      collectionIds: [collection.id],
+      note: 'Use on the launch page',
+    })
+    const filtered = await fetch(
+      `${baseUrl}/api/library/images?workspaceId=ws_library&tagId=${tag.id}`,
+    )
+    await expect(filtered.json()).resolves.toMatchObject({
+      total: 1,
+      entries: [expect.objectContaining({ filename: 'organized.png' })],
+    })
+
+    const invalidGeneration = await fetch(`${baseUrl}/api/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: 'A test image',
+        approvedPrompt: 'A test image',
+        promptMode: 'preserve',
+        moderation: 'low',
+        tagIds: ['tag_missing'],
+      }),
+    })
+    expect(invalidGeneration.status).toBe(400)
+    await expect(invalidGeneration.json()).resolves.toMatchObject({ code: 'INVALID_ORGANIZATION' })
   })
 
   it('permanently deletes an image artifact while retaining its completed request slot', async () => {

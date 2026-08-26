@@ -59,6 +59,8 @@ function job(id: string, overrides: Partial<GenerationJob> = {}): GenerationJob 
       workspaceId: null,
       useQualityGuide: false,
       useStyleGuide: false,
+      tagIds: [],
+      collectionIds: [],
       useWebSearch: false,
       pipelineVersion: 'oauth-prompt-modes-v1',
     },

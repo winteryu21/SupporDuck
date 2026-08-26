@@ -19,9 +19,13 @@ import {
   type GenerationJob,
   type GenerationJobItem,
   type ImageFavorite,
+  type ImageOrganizationUpdate,
+  type LibraryCollection,
+  type LibraryImageOrganization,
   type LibraryImageSummary,
   type LibraryImagesResponse,
   type LibrarySort,
+  type LibraryTag,
   type JobProgress,
   type JobStatus,
   type NormalizedCreatePromptRecipe,
@@ -112,6 +116,16 @@ type FavoriteRow = {
   favorited_at: number
 }
 
+type LibraryTagRow = {
+  id: string
+  name: string
+  image_count: number
+  created_at: number
+  updated_at: number
+}
+
+type LibraryCollectionRow = LibraryTagRow
+
 type ImageTombstoneRow = {
   workspace_id: string
   filename: string
@@ -162,6 +176,9 @@ type LibraryImageRow = {
   reference_count: number
   use_web_search: number
   additional_orchestrator_instructions: string | null
+  tag_ids_json: string
+  collection_ids_json: string
+  note: string | null
 }
 
 export type LibraryImagePage = Omit<LibraryImagesResponse, 'index'>
@@ -430,6 +447,21 @@ function parseLibraryCursor(cursor: string): { createdAt: number; id: number } {
   return { createdAt, id }
 }
 
+function parseStringArray(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    return Array.isArray(parsed)
+      ? parsed.filter((value): value is string => typeof value === 'string')
+      : []
+  } catch {
+    return []
+  }
+}
+
+function normalizedLibraryLabel(value: string): string {
+  return value.trim().replace(/\s+/g, ' ').normalize('NFKC').toLocaleLowerCase()
+}
+
 function toLibraryImageSummary(row: LibraryImageRow): LibraryImageSummary {
   let warningCodes: string[] = []
   try {
@@ -458,6 +490,9 @@ function toLibraryImageSummary(row: LibraryImageRow): LibraryImageSummary {
     referenceCount: row.reference_count,
     useWebSearch: row.use_web_search === 1,
     additionalOrchestratorInstructions: row.additional_orchestrator_instructions,
+    tagIds: parseStringArray(row.tag_ids_json),
+    collectionIds: parseStringArray(row.collection_ids_json),
+    note: row.note,
   }
 }
 
@@ -489,6 +524,9 @@ function completedImageSummary(
     referenceCount: request.references.length,
     useWebSearch: request.useWebSearch,
     additionalOrchestratorInstructions: request.additionalOrchestratorInstructions ?? null,
+    tagIds: request.tagIds,
+    collectionIds: request.collectionIds,
+    note: null,
   }
 }
 
@@ -601,6 +639,46 @@ export class JobRepository {
         PRIMARY KEY (workspace_id, filename)
       );
 
+      CREATE TABLE IF NOT EXISTS library_tags (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        normalized_name TEXT NOT NULL UNIQUE,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS library_collections (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        normalized_name TEXT NOT NULL UNIQUE,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS image_tags (
+        workspace_id TEXT NOT NULL,
+        filename TEXT NOT NULL,
+        tag_id TEXT NOT NULL REFERENCES library_tags(id) ON DELETE CASCADE,
+        assigned_at INTEGER NOT NULL,
+        PRIMARY KEY (workspace_id, filename, tag_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS image_collections (
+        workspace_id TEXT NOT NULL,
+        filename TEXT NOT NULL,
+        collection_id TEXT NOT NULL REFERENCES library_collections(id) ON DELETE CASCADE,
+        assigned_at INTEGER NOT NULL,
+        PRIMARY KEY (workspace_id, filename, collection_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS image_notes (
+        workspace_id TEXT NOT NULL,
+        filename TEXT NOT NULL,
+        note TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (workspace_id, filename)
+      );
+
       CREATE TABLE IF NOT EXISTS prompt_recipes (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -653,6 +731,12 @@ export class JobRepository {
         ON job_items(status, next_retry_at, job_id, item_index);
       CREATE INDEX IF NOT EXISTS idx_image_favorites_recent
         ON image_favorites(favorited_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_image_tags_tag
+        ON image_tags(tag_id, workspace_id, filename);
+      CREATE INDEX IF NOT EXISTS idx_image_collections_collection
+        ON image_collections(collection_id, workspace_id, filename);
+      CREATE INDEX IF NOT EXISTS idx_image_notes_image
+        ON image_notes(workspace_id, filename);
       CREATE INDEX IF NOT EXISTS idx_prompt_recipes_recent
         ON prompt_recipes(updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_library_images_workspace_newest
@@ -861,6 +945,185 @@ export class JobRepository {
     return { workspaceId, filename, favoritedAt }
   }
 
+  listLibraryTags(): LibraryTag[] {
+    const rows = this.db.prepare<[], LibraryTagRow>(`
+      SELECT
+        tags.id,
+        tags.name,
+        COUNT(images.id) AS image_count,
+        tags.created_at,
+        tags.updated_at
+      FROM library_tags tags
+      LEFT JOIN image_tags assignments ON assignments.tag_id = tags.id
+      LEFT JOIN library_images images
+        ON images.workspace_id = assignments.workspace_id
+        AND images.filename = assignments.filename
+      GROUP BY tags.id
+      ORDER BY lower(tags.name), tags.id
+    `).all()
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      imageCount: row.image_count,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }))
+  }
+
+  createLibraryTag(name: string): LibraryTag {
+    const displayName = name.trim().replace(/\s+/g, ' ')
+    const normalizedName = normalizedLibraryLabel(displayName)
+    const existing = this.db.prepare<[{ normalizedName: string }], LibraryTagRow>(`
+      SELECT id, name, 0 AS image_count, created_at, updated_at
+      FROM library_tags
+      WHERE normalized_name = @normalizedName
+    `).get({ normalizedName })
+    if (existing) {
+      return {
+        id: existing.id,
+        name: existing.name,
+        imageCount: this.libraryTagImageCount(existing.id),
+        createdAt: existing.created_at,
+        updatedAt: existing.updated_at,
+      }
+    }
+
+    const now = Date.now()
+    const id = createId('tag')
+    this.db.prepare(`
+      INSERT INTO library_tags (id, name, normalized_name, created_at, updated_at)
+      VALUES (@id, @name, @normalizedName, @now, @now)
+    `).run({ id, name: displayName, normalizedName, now })
+    return { id, name: displayName, imageCount: 0, createdAt: now, updatedAt: now }
+  }
+
+  listLibraryCollections(): LibraryCollection[] {
+    const rows = this.db.prepare<[], LibraryCollectionRow>(`
+      SELECT
+        collections.id,
+        collections.name,
+        COUNT(images.id) AS image_count,
+        collections.created_at,
+        collections.updated_at
+      FROM library_collections collections
+      LEFT JOIN image_collections assignments ON assignments.collection_id = collections.id
+      LEFT JOIN library_images images
+        ON images.workspace_id = assignments.workspace_id
+        AND images.filename = assignments.filename
+      GROUP BY collections.id
+      ORDER BY lower(collections.name), collections.id
+    `).all()
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      imageCount: row.image_count,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }))
+  }
+
+  createLibraryCollection(name: string): LibraryCollection {
+    const displayName = name.trim().replace(/\s+/g, ' ')
+    const normalizedName = normalizedLibraryLabel(displayName)
+    const existing = this.db.prepare<[{ normalizedName: string }], LibraryCollectionRow>(`
+      SELECT id, name, 0 AS image_count, created_at, updated_at
+      FROM library_collections
+      WHERE normalized_name = @normalizedName
+    `).get({ normalizedName })
+    if (existing) {
+      return {
+        id: existing.id,
+        name: existing.name,
+        imageCount: this.libraryCollectionImageCount(existing.id),
+        createdAt: existing.created_at,
+        updatedAt: existing.updated_at,
+      }
+    }
+
+    const now = Date.now()
+    const id = createId('collection')
+    this.db.prepare(`
+      INSERT INTO library_collections (id, name, normalized_name, created_at, updated_at)
+      VALUES (@id, @name, @normalizedName, @now, @now)
+    `).run({ id, name: displayName, normalizedName, now })
+    return { id, name: displayName, imageCount: 0, createdAt: now, updatedAt: now }
+  }
+
+  organizationIdsExist(tagIds: string[], collectionIds: string[]): boolean {
+    return this.libraryIdsExist('library_tags', tagIds) &&
+      this.libraryIdsExist('library_collections', collectionIds)
+  }
+
+  getImageOrganization(
+    workspaceId: string | null,
+    filename: string,
+  ): LibraryImageOrganization {
+    const params = { workspaceId: workspaceId ?? '', filename }
+    const tagIds = this.db.prepare<typeof params, { id: string }>(`
+      SELECT tag_id AS id FROM image_tags
+      WHERE workspace_id = @workspaceId AND filename = @filename
+      ORDER BY assigned_at, tag_id
+    `).all(params).map((row) => row.id)
+    const collectionIds = this.db.prepare<typeof params, { id: string }>(`
+      SELECT collection_id AS id FROM image_collections
+      WHERE workspace_id = @workspaceId AND filename = @filename
+      ORDER BY assigned_at, collection_id
+    `).all(params).map((row) => row.id)
+    const note = this.db.prepare<typeof params, { note: string }>(`
+      SELECT note FROM image_notes
+      WHERE workspace_id = @workspaceId AND filename = @filename
+    `).get(params)?.note ?? null
+    return { tagIds, collectionIds, note }
+  }
+
+  updateImageOrganization(update: ImageOrganizationUpdate): void {
+    const now = Date.now()
+    const apply = this.db.transaction(() => {
+      const removeTag = this.db.prepare(`
+        DELETE FROM image_tags
+        WHERE workspace_id = @workspaceId AND filename = @filename AND tag_id = @id
+      `)
+      const addTag = this.db.prepare(`
+        INSERT OR IGNORE INTO image_tags (workspace_id, filename, tag_id, assigned_at)
+        SELECT @workspaceId, @filename, id, @now FROM library_tags WHERE id = @id
+      `)
+      const removeCollection = this.db.prepare(`
+        DELETE FROM image_collections
+        WHERE workspace_id = @workspaceId AND filename = @filename AND collection_id = @id
+      `)
+      const addCollection = this.db.prepare(`
+        INSERT OR IGNORE INTO image_collections (
+          workspace_id, filename, collection_id, assigned_at
+        ) SELECT @workspaceId, @filename, id, @now
+          FROM library_collections WHERE id = @id
+      `)
+      const upsertNote = this.db.prepare(`
+        INSERT INTO image_notes (workspace_id, filename, note, updated_at)
+        VALUES (@workspaceId, @filename, @note, @now)
+        ON CONFLICT(workspace_id, filename) DO UPDATE SET
+          note = excluded.note,
+          updated_at = excluded.updated_at
+      `)
+      const deleteNote = this.db.prepare(`
+        DELETE FROM image_notes WHERE workspace_id = @workspaceId AND filename = @filename
+      `)
+
+      for (const image of update.images) {
+        const params = { workspaceId: image.workspaceId ?? '', filename: image.filename, now }
+        for (const id of update.removeTagIds) removeTag.run({ ...params, id })
+        for (const id of update.addTagIds) addTag.run({ ...params, id })
+        for (const id of update.removeCollectionIds) removeCollection.run({ ...params, id })
+        for (const id of update.addCollectionIds) addCollection.run({ ...params, id })
+        if (update.note !== undefined) {
+          const note = update.note?.trim() ?? ''
+          if (note) upsertNote.run({ ...params, note })
+          else deleteNote.run(params)
+        }
+      }
+    })
+    apply()
+  }
+
   isImageDeleted(workspaceId: string | null, filename: string): boolean {
     return this.db.prepare<[{ workspaceId: string; filename: string }], ImageTombstoneRow>(`
       SELECT *
@@ -952,6 +1215,18 @@ export class JobRepository {
         DELETE FROM image_favorites
         WHERE workspace_id = @workspaceId AND filename = @filename
       `).run({ workspaceId: workspaceKey, filename })
+      this.db.prepare(`
+        DELETE FROM image_tags
+        WHERE workspace_id = @workspaceId AND filename = @filename
+      `).run({ workspaceId: workspaceKey, filename })
+      this.db.prepare(`
+        DELETE FROM image_collections
+        WHERE workspace_id = @workspaceId AND filename = @filename
+      `).run({ workspaceId: workspaceKey, filename })
+      this.db.prepare(`
+        DELETE FROM image_notes
+        WHERE workspace_id = @workspaceId AND filename = @filename
+      `).run({ workspaceId: workspaceKey, filename })
 
       return {
         workspaceId,
@@ -1012,10 +1287,14 @@ export class JobRepository {
 
   listLibraryImages(options: {
     workspaceId: string | null
+    allWorkspaces?: boolean
     cursor?: string | null
     limit?: number
     sort?: LibrarySort
     query?: string
+    tagIds?: string[]
+    collectionIds?: string[]
+    untagged?: boolean
   }): LibraryImagePage {
     const limit = Math.min(200, Math.max(1, Math.trunc(options.limit ?? 100)))
     const sort = options.sort ?? 'newest'
@@ -1023,14 +1302,75 @@ export class JobRepository {
       workspaceId: options.workspaceId ?? '',
       limit: limit + 1,
     }
-    const filters = ['workspace_id = @workspaceId']
+    const filters = options.allWorkspaces ? ['1 = 1'] : ['images.workspace_id = @workspaceId']
     const trimmedQuery = options.query?.trim().toLocaleLowerCase() ?? ''
     if (trimmedQuery) {
       filters.push(`(
-        instr(lower(prompt), @query) > 0 OR
-        instr(lower(COALESCE(revised_prompt, '')), @query) > 0
+        instr(lower(images.prompt), @query) > 0 OR
+        instr(lower(COALESCE(images.revised_prompt, '')), @query) > 0 OR
+        EXISTS (
+          SELECT 1 FROM image_notes notes
+          WHERE notes.workspace_id = images.workspace_id
+            AND notes.filename = images.filename
+            AND instr(lower(notes.note), @query) > 0
+        ) OR
+        EXISTS (
+          SELECT 1
+          FROM image_tags assignments
+          JOIN library_tags tags ON tags.id = assignments.tag_id
+          WHERE assignments.workspace_id = images.workspace_id
+            AND assignments.filename = images.filename
+            AND instr(lower(tags.name), @query) > 0
+        ) OR
+        EXISTS (
+          SELECT 1
+          FROM image_collections assignments
+          JOIN library_collections collections ON collections.id = assignments.collection_id
+          WHERE assignments.workspace_id = images.workspace_id
+            AND assignments.filename = images.filename
+            AND instr(lower(collections.name), @query) > 0
+        )
       )`)
       params.query = trimmedQuery
+    }
+    const tagIds = [...new Set(options.tagIds ?? [])]
+    if (tagIds.length > 0) {
+      const placeholders = tagIds.map((id, index) => {
+        const name = `tagId${index}`
+        params[name] = id
+        return `@${name}`
+      })
+      filters.push(`EXISTS (
+        SELECT 1 FROM image_tags assignments
+        WHERE assignments.workspace_id = images.workspace_id
+          AND assignments.filename = images.filename
+          AND assignments.tag_id IN (${placeholders.join(', ')})
+      )`)
+    }
+    const collectionIds = [...new Set(options.collectionIds ?? [])]
+    if (collectionIds.length > 0) {
+      const placeholders = collectionIds.map((id, index) => {
+        const name = `collectionId${index}`
+        params[name] = id
+        return `@${name}`
+      })
+      filters.push(`EXISTS (
+        SELECT 1 FROM image_collections assignments
+        WHERE assignments.workspace_id = images.workspace_id
+          AND assignments.filename = images.filename
+          AND assignments.collection_id IN (${placeholders.join(', ')})
+      )`)
+    }
+    if (options.untagged) {
+      filters.push(`NOT EXISTS (
+        SELECT 1 FROM image_tags assignments
+        WHERE assignments.workspace_id = images.workspace_id
+          AND assignments.filename = images.filename
+      ) AND NOT EXISTS (
+        SELECT 1 FROM image_collections assignments
+        WHERE assignments.workspace_id = images.workspace_id
+          AND assignments.filename = images.filename
+      )`)
     }
     const countFilters = [...filters]
     if (options.cursor) {
@@ -1038,19 +1378,39 @@ export class JobRepository {
       params.cursorCreatedAt = cursor.createdAt
       params.cursorId = cursor.id
       filters.push(sort === 'newest'
-        ? '(created_at < @cursorCreatedAt OR (created_at = @cursorCreatedAt AND id < @cursorId))'
-        : '(created_at > @cursorCreatedAt OR (created_at = @cursorCreatedAt AND id > @cursorId))')
+        ? '(images.created_at < @cursorCreatedAt OR (images.created_at = @cursorCreatedAt AND images.id < @cursorId))'
+        : '(images.created_at > @cursorCreatedAt OR (images.created_at = @cursorCreatedAt AND images.id > @cursorId))')
     }
     const direction = sort === 'newest' ? 'DESC' : 'ASC'
     const rows = this.db.prepare(`
-      SELECT * FROM library_images
+      SELECT
+        images.*,
+        COALESCE((
+          SELECT json_group_array(assignments.tag_id)
+          FROM image_tags assignments
+          WHERE assignments.workspace_id = images.workspace_id
+            AND assignments.filename = images.filename
+        ), '[]') AS tag_ids_json,
+        COALESCE((
+          SELECT json_group_array(assignments.collection_id)
+          FROM image_collections assignments
+          WHERE assignments.workspace_id = images.workspace_id
+            AND assignments.filename = images.filename
+        ), '[]') AS collection_ids_json,
+        (
+          SELECT notes.note
+          FROM image_notes notes
+          WHERE notes.workspace_id = images.workspace_id
+            AND notes.filename = images.filename
+        ) AS note
+      FROM library_images images
       WHERE ${filters.join(' AND ')}
-      ORDER BY created_at ${direction}, id ${direction}
+      ORDER BY images.created_at ${direction}, images.id ${direction}
       LIMIT @limit
     `).all(params) as LibraryImageRow[]
     const page = rows.slice(0, limit)
     const count = this.db.prepare(`
-      SELECT COUNT(*) AS total FROM library_images
+      SELECT COUNT(*) AS total FROM library_images images
       WHERE ${countFilters.join(' AND ')}
     `).get(params) as { total: number }
     return {
@@ -1577,6 +1937,13 @@ export class JobRepository {
         WHERE id = @itemId
       `).run({ itemId, imageJson: JSON.stringify(image), promptIntegrity, now })
       this.writeLibraryImage(completedImageSummary(request, image, now))
+      this.assignImageOrganization(
+        request.workspaceId,
+        image.filename,
+        request.tagIds,
+        request.collectionIds,
+        now,
+      )
       this.recalculateJob(row.job_id, now)
     })
     complete()
@@ -1835,6 +2202,71 @@ export class JobRepository {
 
   private invalidateRequestGroups(): void {
     this.requestGroupCache.clear()
+  }
+
+  private libraryTagImageCount(id: string): number {
+    const row = this.db.prepare<[{ id: string }], { total: number }>(`
+      SELECT COUNT(*) AS total
+      FROM image_tags assignments
+      JOIN library_images images
+        ON images.workspace_id = assignments.workspace_id
+        AND images.filename = assignments.filename
+      WHERE assignments.tag_id = @id
+    `).get({ id })
+    return row?.total ?? 0
+  }
+
+  private libraryCollectionImageCount(id: string): number {
+    const row = this.db.prepare<[{ id: string }], { total: number }>(`
+      SELECT COUNT(*) AS total
+      FROM image_collections assignments
+      JOIN library_images images
+        ON images.workspace_id = assignments.workspace_id
+        AND images.filename = assignments.filename
+      WHERE assignments.collection_id = @id
+    `).get({ id })
+    return row?.total ?? 0
+  }
+
+  private libraryIdsExist(
+    table: 'library_tags' | 'library_collections',
+    ids: string[],
+  ): boolean {
+    const uniqueIds = [...new Set(ids)]
+    if (uniqueIds.length === 0) return true
+    const params: Record<string, string> = {}
+    const placeholders = uniqueIds.map((id, index) => {
+      const name = `id${index}`
+      params[name] = id
+      return `@${name}`
+    })
+    const row = this.db.prepare(`
+      SELECT COUNT(*) AS total FROM ${table}
+      WHERE id IN (${placeholders.join(', ')})
+    `).get(params) as { total: number }
+    return row.total === uniqueIds.length
+  }
+
+  private assignImageOrganization(
+    workspaceId: string | null,
+    filename: string,
+    tagIds: string[],
+    collectionIds: string[],
+    assignedAt: number,
+  ): void {
+    const params = { workspaceId: workspaceId ?? '', filename, assignedAt }
+    const assignTag = this.db.prepare(`
+      INSERT OR IGNORE INTO image_tags (workspace_id, filename, tag_id, assigned_at)
+      SELECT @workspaceId, @filename, id, @assignedAt FROM library_tags WHERE id = @id
+    `)
+    const assignCollection = this.db.prepare(`
+      INSERT OR IGNORE INTO image_collections (
+        workspace_id, filename, collection_id, assigned_at
+      ) SELECT @workspaceId, @filename, id, @assignedAt
+        FROM library_collections WHERE id = @id
+    `)
+    for (const id of tagIds) assignTag.run({ ...params, id })
+    for (const id of collectionIds) assignCollection.run({ ...params, id })
   }
 
   private writeLibraryImage(image: LibraryImageSummary): void {

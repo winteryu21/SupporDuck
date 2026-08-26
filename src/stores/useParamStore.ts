@@ -80,6 +80,9 @@ export type ParamState = {
   /** Preserve-only developer instructions appended after the built-in relay policy. */
   useAdditionalOrchestratorInstructions: boolean
   additionalOrchestratorInstructions: string
+  /** Library organization inherited by every successful image in the next request. */
+  tagIds: string[]
+  collectionIds: string[]
 
   setParam: <K extends keyof Omit<ParamState, 'setParam' | 'setPromptMode' | 'resetAll'>>(
     key: K,
@@ -107,6 +110,8 @@ const DEFAULTS: Omit<ParamState, 'setParam' | 'setPromptMode' | 'resetAll'> = {
   useWebSearch: false,
   useAdditionalOrchestratorInstructions: false,
   additionalOrchestratorInstructions: '',
+  tagIds: [],
+  collectionIds: [],
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -163,6 +168,12 @@ export function migratePersistedParams(
     additionalOrchestratorInstructions: typeof value.additionalOrchestratorInstructions === 'string'
       ? value.additionalOrchestratorInstructions
       : '',
+    tagIds: Array.isArray(value.tagIds)
+      ? value.tagIds.filter((id): id is string => typeof id === 'string').slice(0, 50)
+      : [],
+    collectionIds: Array.isArray(value.collectionIds)
+      ? value.collectionIds.filter((id): id is string => typeof id === 'string').slice(0, 50)
+      : [],
   }
 }
 
@@ -183,7 +194,7 @@ export const useParamStore = create<ParamState>()(
     }),
     {
       name: 'supporduck-params',
-      version: 7,
+      version: 8,
       migrate: (persisted) => migratePersistedParams(persisted),
       partialize: (state) => ({
         quality: state.quality,
@@ -202,6 +213,8 @@ export const useParamStore = create<ParamState>()(
         useWebSearch: state.useWebSearch,
         useAdditionalOrchestratorInstructions: state.useAdditionalOrchestratorInstructions,
         additionalOrchestratorInstructions: state.additionalOrchestratorInstructions,
+        tagIds: state.tagIds,
+        collectionIds: state.collectionIds,
       }),
     },
   ),

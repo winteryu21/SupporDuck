@@ -60,5 +60,8 @@ export function imageMetaToLibrarySummary(meta: ImageMeta): LibraryImageSummary 
     additionalOrchestratorInstructions: mode === 'preserve'
       ? request?.additionalOrchestratorInstructions ?? null
       : null,
+    tagIds: [],
+    collectionIds: [],
+    note: null,
   }
 }
